@@ -290,6 +290,10 @@ def next_document_number(session: Session, journal: Journal, document_type: Docu
             value = sequence.current_value
         session.flush()
 
+    return _format_document_number(journal, document_type, issue_date, value)
+
+
+def _format_document_number(journal: Journal, document_type: DocumentType, issue_date: date, value: int) -> str:
     template = {
         DocumentType.LOA: journal.loa_number_format,
         DocumentType.INVOICE: journal.invoice_number_format,
@@ -305,6 +309,18 @@ def next_document_number(session: Session, journal: Journal, document_type: Docu
         )
     except (KeyError, ValueError) as exc:
         raise BusinessRuleError(f"Invalid numbering format for {document_type.value}: {exc}") from exc
+
+
+def peek_next_document_number(session: Session, journal: Journal, document_type: DocumentType, issue_date: date) -> str:
+    """The number the next document would get. Read-only: nothing is reserved or written."""
+    current = session.scalar(
+        select(DocumentSequence.current_value).where(
+            DocumentSequence.journal_id == journal.id,
+            DocumentSequence.document_type == document_type,
+            DocumentSequence.year == issue_date.year,
+        )
+    )
+    return _format_document_number(journal, document_type, issue_date, (current or 0) + 1)
 
 
 def create_verification(
@@ -585,11 +601,12 @@ def generate_loa_preview(
     template = active_loa_template(session, submission.journal_id)
     if not template:
         raise BusinessRuleError("No ACTIVE Master LoA template is configured for this journal.")
+    issue_date = printed_date or date.today()
     return _generate_template_loa(
         template,
         submission,
-        document_number="DRAFT PREVIEW — NOT ISSUED",
-        printed_date=printed_date or date.today(),
+        document_number=peek_next_document_number(session, submission.journal, DocumentType.LOA, issue_date),
+        printed_date=issue_date,
         output_stem=f"preview-{submission.id}-{uuid.uuid4().hex}",
         overrides=overrides,
     )

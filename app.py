@@ -38,6 +38,7 @@ from models import (
     SubmissionReviewer,
     User,
     UserJournal,
+    DocumentType,
 )
 from services.file_storage import StoredFileError, read_file
 from services.theme import theme_css
@@ -58,6 +59,7 @@ from services.core import (
     issue_loa,
     issue_receipt,
     generate_loa_preview,
+    peek_next_document_number,
     journals_for_user,
     log_audit,
     money,
@@ -803,6 +805,7 @@ def loa_page(session, journal: Journal, user: User) -> None:
                     "page_count": preview.page_count,
                     "printed_date": printed_date.isoformat(),
                     "overrides": overrides,
+                    "number": peek_next_document_number(session, journal, DocumentType.LOA, printed_date),
                 }
                 st.rerun()
             except Exception as exc:
@@ -813,6 +816,8 @@ def loa_page(session, journal: Journal, user: User) -> None:
             st.warning("DRAFT PREVIEW — NOT ISSUED")
             if preview_state.get("page_count", 0) > 1:
                 st.error(f"Overflow warning: this preview is {preview_state['page_count']} pages. Review every page before issuing.")
+            if preview_state.get("number"):
+                st.caption(f"Nomor perkiraan: {preview_state['number']}. Belum dipesan; dapat berubah bila LoA lain terbit lebih dulu.")
             preview_docx = Path(preview_state["docx_path"])
             preview_pdf = Path(preview_state["pdf_path"]) if preview_state.get("pdf_path") else None
             downloads = st.columns(2)
