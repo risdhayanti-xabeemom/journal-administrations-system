@@ -135,3 +135,17 @@ def test_storage_outage_becomes_friendly_business_error(session, records, fake_l
     with pytest.raises(BusinessRuleError) as info:
         read_loa_for_author(session, invoice, now=T0 + timedelta(days=1))
     assert "503" not in str(info.value) and "http" not in str(info.value).lower()
+
+
+def test_render_read_without_audit_and_explicit_download_log(session, records, fake_loa_renderer):
+    from services.author_loa import log_loa_download
+
+    loa, invoice, _ = _verified(session, records)
+    content, _ = read_loa_for_author(session, invoice, now=T0 + timedelta(days=1), audit=False)
+    session.commit()
+    assert content.startswith(b"%PDF")
+    action = core.AuditLog.action == "AUTHOR_LOA_DOWNLOADED"
+    assert list(session.scalars(select(core.AuditLog).where(action))) == []
+    log_loa_download(session, invoice, loa)
+    session.commit()
+    assert len(list(session.scalars(select(core.AuditLog).where(action)))) == 1

@@ -271,3 +271,27 @@ Ikuti `UPGRADE_GUIDE.md`. Migrasi `scripts/migrate_master_loa.py` bersifat addit
 ### Verifikasi visual
 
 `VISUAL_REGRESSION.md` mencatat audit page size/margin, inventaris gambar, pemeriksaan package part, hasil render satu halaman, dan inspeksi manual sampel ELKOLIND/JASENS. Sampel final ada di `samples/`.
+
+
+## Penyimpanan file dan portal author
+
+Bukti transfer dan PDF LoA disimpan lewat `services/file_storage.py`. Di Streamlit Community Cloud disk bersifat
+sementara, jadi gunakan Supabase Storage:
+
+1. Buat bucket **private** di Supabase (default nama `jas-private`). Aplikasi menolak bucket yang public.
+2. Isi secrets di Streamlit Cloud:
+
+```toml
+FILE_STORAGE_BACKEND = "supabase"
+SUPABASE_URL = "https://PROJECT.supabase.co"
+SUPABASE_SERVICE_ROLE_KEY = "..."   # rahasia, jangan dipublikasikan
+SUPABASE_BUCKET = "jas-private"
+```
+
+Tanpa `FILE_STORAGE_BACKEND`, file disimpan di disk lokal (hanya untuk pengembangan). Data lama yang masih berupa
+path lokal tetap bisa dibaca.
+
+Author membuka tautan `/payment/<token>` dari invoice: mengunggah bukti transfer sendiri, lalu setelah admin
+memverifikasi pembayaran, LoA dapat diunduh selama 7 hari (`LOA_WINDOW_DAYS` di `services/author_loa.py`).
+Setelah itu tombol unduh hilang, tetapi dokumen LoA dan QR verifikasinya tetap valid; admin masih bisa mengunduhnya.
+Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/theme.py`.

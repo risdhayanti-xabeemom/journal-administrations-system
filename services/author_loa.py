@@ -70,8 +70,25 @@ def loa_access(session: Session, invoice: Invoice, now: datetime | None = None) 
     return LoAAccess("ok", loa, expires, days_left)
 
 
-def read_loa_for_author(session: Session, invoice: Invoice, now: datetime | None = None) -> tuple[bytes, str]:
-    """Return ``(pdf_bytes, filename)`` if the window is open; otherwise raise BusinessRuleError."""
+def log_loa_download(session: Session, invoice: Invoice, loa: LoADocument) -> None:
+    log_audit(
+        session,
+        action="AUTHOR_LOA_DOWNLOADED",
+        object_type="loa_document",
+        object_id=loa.id,
+        user_id=None,
+        journal_id=invoice.journal_id,
+        new={"invoice": invoice.invoice_number, "version": loa.version},
+    )
+
+
+def read_loa_for_author(
+    session: Session, invoice: Invoice, now: datetime | None = None, *, audit: bool = True
+) -> tuple[bytes, str]:
+    """Return ``(pdf_bytes, filename)`` if the window is open; otherwise raise BusinessRuleError.
+
+    ``audit=False`` is for rendering a download button; the click then calls ``log_loa_download``.
+    """
     access = loa_access(session, invoice, now)
     if access.state != "ok" or access.loa is None:
         raise BusinessRuleError("LoA tidak tersedia untuk diunduh.")
@@ -81,14 +98,7 @@ def read_loa_for_author(session: Session, invoice: Invoice, now: datetime | None
         raise BusinessRuleError("Dokumen sementara tidak dapat diambil, coba lagi nanti.") from exc
     if content is None:
         raise BusinessRuleError("File LoA tidak ditemukan. Hubungi admin jurnal.")
-    log_audit(
-        session,
-        action="AUTHOR_LOA_DOWNLOADED",
-        object_type="loa_document",
-        object_id=access.loa.id,
-        user_id=None,
-        journal_id=invoice.journal_id,
-        new={"invoice": invoice.invoice_number, "version": access.loa.version},
-    )
+    if audit:
+        log_loa_download(session, invoice, access.loa)
     filename = access.loa.document_number.replace("/", "-").replace(" ", "-") + ".pdf"
     return content, filename

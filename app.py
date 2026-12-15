@@ -40,6 +40,7 @@ from models import (
 )
 from services.file_storage import StoredFileError, read_file
 from services.theme import theme_css
+from author_portal import render_author_portal
 from services.core import (
     AuthorizationError,
     BusinessRuleError,
@@ -321,61 +322,7 @@ def render_verification(token: str) -> None:
 
 
 def render_author_payment(token: str) -> None:
-    st.markdown('<div class="jas-eyebrow">Secure author payment confirmation</div>', unsafe_allow_html=True)
-    st.title("Payment confirmation")
-    with SessionLocal() as session:
-        invoice = find_invoice_by_author_token(session, token)
-        if not invoice:
-            st.error("This secure link is invalid or expired.")
-            return
-        st.info(f"{invoice.journal.name} · Invoice {invoice.invoice_number}")
-        st.subheader(invoice.submission.manuscript_title)
-        col1, col2 = st.columns(2)
-        col1.metric("Total payment", money(invoice.total_amount, invoice.currency))
-        col2.metric("Current status", invoice.status.value.replace("_", " ").title())
-        st.write("**Payment instructions**")
-        st.write(f"Method: {invoice.payment_method or 'Contact the journal administration'}")
-        st.write(f"Bank: {invoice.journal.bank_name or 'Not configured'}")
-        st.write(f"Account: {invoice.journal.bank_account or 'Not configured'}")
-        st.write(f"Account holder: {invoice.journal.account_holder or 'Not configured'}")
-        existing = session.scalar(select(Payment).where(Payment.invoice_id == invoice.id).order_by(Payment.submitted_at.desc()))
-        if existing:
-            st.caption(f"Latest confirmation: {existing.status.value} ({existing.submitted_at:%Y-%m-%d %H:%M})")
-            if existing.status == PaymentStatus.REJECTED and existing.internal_notes:
-                st.warning(f"Correction requested: {existing.internal_notes}")
-        if invoice.status in {InvoiceStatus.PAID, InvoiceStatus.CANCELLED}:
-            st.success("No further payment confirmation is required.") if invoice.status == InvoiceStatus.PAID else st.error("This invoice has been cancelled.")
-            return
-        with st.form("author-payment-form", clear_on_submit=False):
-            payer = st.text_input("Payer name")
-            method = st.text_input("Bank / payment method")
-            paid_date = st.date_input("Payment date", value=date.today(), max_value=date.today())
-            amount = st.number_input("Amount paid", min_value=0.0, value=float(invoice.total_amount), step=1000.0)
-            proof = st.file_uploader("Proof of payment (PDF, PNG, JPG; max 5 MB)", type=["pdf", "png", "jpg", "jpeg"])
-            notes = st.text_area("Optional notes")
-            sent = st.form_submit_button("Submit payment confirmation", type="primary", use_container_width=True)
-        if sent:
-            if not payer.strip() or not method.strip() or proof is None:
-                st.error("Payer name, payment method, and proof are required.")
-                return
-            try:
-                submit_payment(
-                    session,
-                    invoice,
-                    payer_name=payer,
-                    payment_method=method,
-                    payment_date=paid_date,
-                    amount_paid=Decimal(str(amount)),
-                    upload_name=proof.name,
-                    upload_content=proof.getvalue(),
-                    notes=notes or None,
-                )
-                session.commit()
-                st.success("Payment confirmation submitted for verification.")
-                st.rerun()
-            except Exception as exc:
-                session.rollback()
-                notice_error(exc)
+    render_author_portal(token)
 
 
 def render_login() -> None:
