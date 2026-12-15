@@ -100,8 +100,8 @@
   - `test_verified_payment_opens_window_for_seven_days`: `now = verified_at + 6 days 23h` → `"ok"`, `days_left == 1`; `now = verified_at + 7 days + 1 s` → `"expired"` and `read_loa_for_author` raises.
   - `test_window_uses_verified_not_rejected_payment`: reject one payment (old `verified_at`), submit + verify another later; expiry derives from the later one.
   - `test_naive_verified_at_from_sqlite_is_treated_as_utc`: set `payment.verified_at` to a naive datetime; no exception; days_left correct.
-  - `test_revoked_loa_not_served_and_newer_valid_is_`: revoke the LoA → `"no_loa"`; reissue → `"ok"` with the newer version.
-  - `test_download_writes_audit_log_and_sanitises_filename`: document number `003/SK/ELK/XII/2026` → filename `003-SK-ELK-XII-2026.pdf`; one `AuthorLoA` audit row (query `AuditLog` by action).
+  - `test_revoked_loa_not_served_and_newer_valid_version_is_served`: revoke the LoA → `"no_loa"`; reissue → `"ok"` with the newer version.
+  - `test_download_writes_audit_log_and_sanitises_filename`: document number `003/SK/ELK/XII/2026` → filename `003-SK-ELK-XII-2026.pdf`; one audit row with action `AUTHOR_LOA_DOWNLOADED` (query `AuditLog` by action).
   - `test_missing_pdf_file_raises_business_error`: `pdf_path=None` → `BusinessRuleError`, no traceback type leak.
 - [ ] **Step 2: Run** `PYTEST tests/test_author_loa.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement** `services/author_loa.py`: pick the latest `Payment` with `status == VERIFIED` for the invoice (max `verified_at`), `expires_at = verified_at + 7 days` (attach UTC to naive), `days_left = ceil((expires_at - now) / 1 day)` clamped ≥ 0; state order: invoice not PAID → `"unpaid"`; no VALID LoA for `invoice.submission_id` (highest `version`) or no readable file → `"no_loa"`; past expiry → `"expired"`. Translate `StoredFileError` into `BusinessRuleError("Dokumen sementara tidak dapat diambil, coba lagi nanti.")`.
