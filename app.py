@@ -39,6 +39,7 @@ from models import (
     UserJournal,
 )
 from services.file_storage import StoredFileError, read_file
+from services.theme import theme_css
 from services.core import (
     AuthorizationError,
     BusinessRuleError,
@@ -119,7 +120,7 @@ st.markdown(
         --jas-cream: #F7EFD8;
         --jas-cream-deep: #F1E6C8;
         --jas-surface: #FFFDF7;
-        --jas-blue: #2F6FED;
+        --jas-accent: #2F6FED; --jas-accent-soft: #DCE8FF; --jas-accent-text: #1B4DB8;
         --jas-green-bg: #CFF3D3; --jas-green-text: #1B5E20;
         --jas-amber-bg: #FDE1A8; --jas-amber-text: #7A4800;
         --jas-purple-bg: #E6DAFB; --jas-purple-text: #3B1E8C;
@@ -157,7 +158,7 @@ st.markdown(
         transform: translate(1px,1px); box-shadow: 1px 1px 0 rgba(21,19,14,.9);
     }
     .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
-        background: var(--jas-blue) !important; color: #fff !important; border-color: var(--jas-ink) !important;
+        background: var(--jas-accent) !important; color: #fff !important; border-color: var(--jas-ink) !important;
     }
 
     /* Inputs */
@@ -181,15 +182,15 @@ st.markdown(
     /* Tabs */
     [data-testid="stTabs"] [data-baseweb="tab-list"] {gap: 4px; border-bottom: 2px solid var(--jas-ink);}
     [data-testid="stTabs"] button[role="tab"] {font-weight: 600; color: #6b6450;}
-    [data-testid="stTabs"] button[aria-selected="true"] {color: var(--jas-blue) !important;}
-    [data-testid="stTabs"] [data-baseweb="tab-highlight"] {background-color: var(--jas-blue) !important; height: 3px;}
+    [data-testid="stTabs"] button[aria-selected="true"] {color: var(--jas-accent) !important;}
+    [data-testid="stTabs"] [data-baseweb="tab-highlight"] {background-color: var(--jas-accent) !important; height: 3px;}
 
     /* Sidebar navigation */
     [data-testid="stSidebar"] [data-testid="stRadio"] label {
         padding: 6px 10px; border-radius: 10px; width: 100%;
     }
     [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {background: rgba(21,19,14,.06);}
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {background: var(--jas-blue);}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {background: var(--jas-accent);}
     [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p {color: #fff !important; font-weight: 600;}
 
     /* Alerts */
@@ -220,7 +221,7 @@ st.markdown(
         padding: 28px 32px; box-shadow: var(--jas-shadow-lg); margin-bottom: 1.5rem;
     }
 
-    .jas-eyebrow {color: var(--jas-blue); font-weight: 700; letter-spacing: .04em; font-size: .78rem;}
+    .jas-eyebrow {color: var(--jas-accent); font-weight: 700; letter-spacing: .04em; font-size: .78rem;}
     .jas-muted {color: #6b6450; font-size: .9rem;}
     .jas-valid {padding: 18px; border: 2px solid var(--jas-ink); background: var(--jas-green-bg); color: var(--jas-green-text); border-radius: 14px; box-shadow: var(--jas-shadow-sm);}
     .jas-invalid {padding: 18px; border: 2px solid var(--jas-ink); background: var(--jas-red-bg); color: var(--jas-red-text); border-radius: 14px; box-shadow: var(--jas-shadow-sm);}
@@ -1814,6 +1815,7 @@ def main() -> None:
         st.sidebar.caption(user.role.value.replace("_", " ").title())
         journal_id = st.sidebar.selectbox("Active journal", [str(x.id) for x in journals], format_func=lambda value: next(f"{x.abbreviation} · {x.name}" for x in journals if str(x.id) == value))
         journal = next(x for x in journals if str(x.id) == journal_id)
+        st.markdown(theme_css(journal.abbreviation), unsafe_allow_html=True)
 
         search = st.sidebar.text_input("Global search", placeholder="ID, title, author, DOI…")
         if search.strip():
