@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 
 import pandas as pd
 import qrcode
+from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -1011,8 +1012,11 @@ SIGNATURE_MAX_BYTES = 1024 * 1024
 _SIGNATURE_TYPES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff"}
 
 
-def store_signature_upload(filename: str, content: bytes) -> str:
-    """Store the chief editor's signature image (PNG/JPG, at most 1 MB) and return its reference."""
+SIGNATURE_MAX_PIXELS = 4000
+
+
+def validate_signature_upload(filename: str, content: bytes) -> str:
+    """Check a signature image (PNG/JPG, <= 1 MB, really decodable, <= 4000 px); return its suffix."""
     suffix = Path(filename).suffix.lower()
     if suffix not in _SIGNATURE_TYPES:
         raise BusinessRuleError("Tanda tangan harus berupa file PNG atau JPG.")
@@ -1020,7 +1024,39 @@ def store_signature_upload(filename: str, content: bytes) -> str:
         raise BusinessRuleError("Ukuran file tanda tangan maksimal 1 MB.")
     if not content.startswith(_SIGNATURE_TYPES[suffix]):
         raise BusinessRuleError("Isi file tidak sesuai dengan ekstensinya.")
-    return put_file("signatures", content, suffix)
+    try:
+        with PILImage.open(io.BytesIO(content)) as image:
+            fmt, size = image.format, image.size
+            image.verify()
+    except Exception as exc:
+        raise BusinessRuleError("File tanda tangan rusak atau bukan gambar yang valid.") from exc
+    if fmt != ("PNG" if suffix == ".png" else "JPEG"):
+        raise BusinessRuleError("Isi file tidak sesuai dengan ekstensinya.")
+    if max(size) > SIGNATURE_MAX_PIXELS:
+        raise BusinessRuleError(f"Dimensi tanda tangan maksimal {SIGNATURE_MAX_PIXELS} piksel.")
+    return suffix
+
+
+def store_signature_upload(filename: str, content: bytes) -> str:
+    """Store the chief editor's signature image and return its reference."""
+    return put_file("signatures", content, validate_signature_upload(filename, content))
+
+
+def save_journal_images(journal, uploads) -> None:
+    """Validate every uploaded journal image first, then store them and set the journal's references."""
+    prepared = []
+    for upload, attribute in uploads:
+        if upload is None:
+            continue
+        content = upload.getvalue()
+        if attribute == "signature_path":
+            validate_signature_upload(upload.name, content)
+        else:
+            validate_payment_upload(upload.name, content)
+        prepared.append((upload.name, content, attribute))
+    for name, content, attribute in prepared:
+        saver = store_signature_upload if attribute == "signature_path" else store_private_upload
+        setattr(journal, attribute, saver(name, content))
 
 
 def store_loa_pdf(pdf_path: Path | None) -> str | None:

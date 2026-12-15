@@ -436,9 +436,17 @@ def inject_signature(docx_path: str | Path, image_bytes: bytes, *, width_mm: int
     with ZipFile(path, "r") as source_zip:
         document_root = etree.fromstring(source_zip.read("word/document.xml"))
         targets = []
-        for paragraph in document_root.xpath(".//w:p[not(ancestor::mc:Fallback)]", namespaces={**NS, "mc": _MC_NS}):
+        ns = {**NS, "mc": _MC_NS}
+        fallback_copies = []
+        for paragraph in document_root.xpath(".//w:p", namespaces=ns):
+            if paragraph.xpath(".//w:p", namespaces=ns):
+                continue  # outer paragraph of a text box: its inner paragraph is handled on its own
             combined = "".join(node.text or "" for node in paragraph.xpath(".//w:t", namespaces=NS))
-            if SIGNATURE_PLACEHOLDER in combined:
+            if SIGNATURE_PLACEHOLDER not in combined:
+                continue
+            if paragraph.xpath("ancestor::mc:Fallback", namespaces=ns):
+                fallback_copies.append(paragraph)  # legacy duplicate of a text box: blank it, never draw in it
+            else:
                 targets.append((paragraph, combined.count(SIGNATURE_PLACEHOLDER), combined.find(SIGNATURE_PLACEHOLDER)))
         if not targets:
             return 0
@@ -463,6 +471,8 @@ def inject_signature(docx_path: str | Path, image_bytes: bytes, *, width_mm: int
                 run.append(_inline_picture(relationship_id, width_emu, height_emu, next_id, media_name, "Chief editor signature"))
                 next_id += 1
                 filled += 1
+        for copy_of_box in fallback_copies:
+            _replace_text_in_root(copy_of_box, {SIGNATURE_PLACEHOLDER: ""})
         content_types_root = etree.fromstring(source_zip.read("[Content_Types].xml"))
         ct_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
         if not content_types_root.xpath(f"./ct:Default[@Extension='{extension}']", namespaces={"ct": ct_ns}):
@@ -479,6 +489,19 @@ def inject_signature(docx_path: str | Path, image_bytes: bytes, *, width_mm: int
             output_zip.writestr(f"word/media/{media_name}", image_bytes)
     os.replace(temporary, path)
     return filled
+
+
+def signature_placeholder_outside_body(path: str | Path) -> bool:
+    """True when {{signature}} appears in a header, footer, footnote or comment part (only the body is supported)."""
+    with ZipFile(path) as archive:
+        for name in _story_xml_parts(archive):
+            if name == "word/document.xml":
+                continue
+            root = etree.fromstring(archive.read(name))
+            for paragraph in root.xpath(".//w:p", namespaces=NS):
+                if SIGNATURE_PLACEHOLDER in "".join(node.text or "" for node in paragraph.xpath(".//w:t", namespaces=NS)):
+                    return True
+    return False
 
 
 def pin_anchor_vertical_to_page(docx_path: str | Path, anchor_index: int, y_emu: int) -> None:

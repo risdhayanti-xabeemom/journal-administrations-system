@@ -113,3 +113,36 @@ def test_store_signature_upload_rejects_bad_files(supabase, name, content):
     with pytest.raises(core.BusinessRuleError):
         core.store_signature_upload(name, content)
     assert supabase.objects == {}
+
+
+def test_png_header_with_garbage_body_is_rejected(supabase):
+    with pytest.raises(core.BusinessRuleError):
+        core.store_signature_upload("ttd.png", b"\x89PNG\r\n\x1a\n" + b"garbage" * 50)
+    assert supabase.objects == {}
+
+
+def test_oversized_pixel_dimensions_are_rejected(supabase):
+    with pytest.raises(core.BusinessRuleError):
+        core.store_signature_upload("ttd.png", _image_bytes("PNG", size=(5000, 10)))
+
+
+class _Upload:
+    def __init__(self, name, content):
+        self.name, self._content = name, content
+
+    def getvalue(self):
+        return self._content
+
+
+def test_save_journal_images_is_all_or_nothing(supabase):
+    journal = type("J", (), {"logo_path": None, "signature_path": None, "stamp_path": None, "qris_path": None})()
+    uploads = [(_Upload("logo.png", _image_bytes()), "logo_path"), (_Upload("ttd.png", b"bad"), "signature_path")]
+    with pytest.raises(core.BusinessRuleError):
+        core.save_journal_images(journal, uploads)
+    assert supabase.objects == {} and journal.logo_path is None and journal.signature_path is None
+
+
+def test_save_journal_images_stores_valid_uploads(supabase):
+    journal = type("J", (), {"logo_path": None, "signature_path": None, "stamp_path": None, "qris_path": None})()
+    core.save_journal_images(journal, [(_Upload("ttd.png", _image_bytes()), "signature_path"), (None, "logo_path")])
+    assert journal.signature_path.startswith("supabase:signatures/") and journal.logo_path is None

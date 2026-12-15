@@ -132,3 +132,46 @@ def test_qr_placeholder_text_is_removed_when_qr_is_injected(tmp_path):
     inject_verification_qr(path, "https://example.org/?verify=abc", size_mm=20, placement="template-placeholder")
     xml = _read(path, "word/document.xml")
     assert "<w:drawing" in xml and "{{verification_qr}}" not in xml
+
+
+def _with_textbox(tmp_path: Path, *, alternate_content: bool) -> Path:
+    """A document whose {{signature}} sits inside a text box (optionally with Word's Choice/Fallback copies)."""
+    from lxml import etree
+
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    inner = f'<w:txbxContent xmlns:w="{w}"><w:p><w:r><w:t>{{{{signature}}}}</w:t></w:r></w:p></w:txbxContent>'
+    if alternate_content:
+        xml = (f'<w:r xmlns:w="{w}" xmlns:mc="{mc}"><mc:AlternateContent><mc:Choice Requires="wps">{inner}</mc:Choice>'
+               f"<mc:Fallback>{inner}</mc:Fallback></mc:AlternateContent></w:r>")
+    else:
+        xml = f'<w:r xmlns:w="{w}">{inner}</w:r>'
+    doc = Document()
+    outer = doc.add_paragraph("anchor")
+    outer._p.append(etree.fromstring(xml))
+    path = tmp_path / "box.docx"
+    doc.save(path)
+    return path
+
+
+@pytest.mark.parametrize("alternate", [False, True], ids=["plain-textbox", "choice-fallback-textbox"])
+def test_signature_in_textbox_is_injected_once_and_leaves_no_placeholder(tmp_path, alternate):
+    path = _with_textbox(tmp_path, alternate_content=alternate)
+    assert inject_signature(path, _img()) == 1
+    assert _read(path, "word/document.xml").count("<w:drawing") == 1
+    assert not extract_placeholders(path)
+
+
+def test_signature_placeholder_in_footer_is_detected(tmp_path):
+    from services.docx_templates import signature_placeholder_outside_body
+
+    doc = Document()
+    doc.add_paragraph("body {{signature}}")
+    assert signature_placeholder_outside_body(_save(doc, tmp_path / "a.docx")) is False
+    doc.sections[0].footer.paragraphs[0].text = "{{signature}}"
+    assert signature_placeholder_outside_body(_save(doc, tmp_path / "b.docx")) is True
+
+
+def _save(doc, path: Path) -> Path:
+    doc.save(path)
+    return path

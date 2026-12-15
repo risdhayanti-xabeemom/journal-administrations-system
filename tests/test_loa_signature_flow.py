@@ -189,3 +189,17 @@ def test_shipped_jasens_v2_template_has_one_placeholder_and_still_generates(tmp_
         "authors": "X", "volume": "1", "issue": "1", "publication_month": "Sep", "publication_year": "2026",
     })
     assert "{{signature}}" not in _xml(out) and "<w:drawing" in _xml(out)  # template's own logos remain
+
+
+def test_upload_of_template_with_signature_in_footer_is_rejected(session, env, tmp_path):
+    from services.docx_templates import TemplateError
+
+    journal, user, _, _, _ = env
+    doc = Document()
+    for text in ("{{loa_number}}", "{{recipient_name}}", "{{article_title}}", "{{authors}}"):
+        doc.add_paragraph(text)
+    doc.sections[0].footer.paragraphs[0].text = "{{signature}}"
+    path = tmp_path / "footer.docx"
+    doc.save(path)
+    with pytest.raises(TemplateError, match="footer|header"):
+        upload_loa_template(session, journal, user, original_filename="f.docx", content=path.read_bytes())

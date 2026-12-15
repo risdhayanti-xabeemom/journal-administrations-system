@@ -305,6 +305,8 @@ Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/them
   Gambar disimpan di penyimpanan privat dan tidak ada di template Word. Di template, taruh satu baris
   `{{signature}}` di atas nama editor; baris itu diganti gambar tanda tangan di pratinjau dan LoA terbit.
   Template tanpa `{{signature}}` berjalan seperti biasa.
+- `{{signature}}` hanya boleh di badan surat (boleh di dalam tabel atau kotak teks), tidak di header/footer; template
+  dengan penanda di header/footer ditolak saat diunggah.
 - Bila template memuat `{{signature}}` tetapi tanda tangan belum diunggah, pratinjau tetap jalan (kosong) dan
   penerbitan LoA ditolak.
 - Template JASENS yang sudah berisi `{{signature}}`: `templates/loa/jasens/v2/Draft_LoA_JASENS_signature.docx`
