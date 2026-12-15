@@ -66,6 +66,7 @@ from services.core import (
     revoke_loa,
     submit_payment,
     store_private_upload,
+    store_signature_upload,
     update_editorial_status,
     update_publication_status,
     verify_payment,
@@ -1462,6 +1463,7 @@ def journals_page(session, selected: Journal, user: User) -> None:
         st.subheader("Journal assets")
         logo_upload = st.file_uploader("Logo (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-logo")
         signature_upload = st.file_uploader("Editor signature (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-signature")
+        st.caption("Tanda tangan tersimpan" if selected.signature_path else "Belum ada tanda tangan")
         stamp_upload = st.file_uploader("Stamp / seal (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-stamp")
         qris_upload = st.file_uploader("QRIS image (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-qris")
         saved = st.form_submit_button("Save journal settings", type="primary")
@@ -1487,7 +1489,8 @@ def journals_page(session, selected: Journal, user: User) -> None:
             (qris_upload, "qris_path"),
         ]:
             if upload is not None:
-                setattr(selected, attribute, store_private_upload(upload.name, upload.getvalue()))
+                saver = store_signature_upload if attribute == "signature_path" else store_private_upload
+                setattr(selected, attribute, saver(upload.name, upload.getvalue()))
         log_audit(session, action="JOURNAL_SETTINGS_CHANGED", object_type="journal", object_id=selected.id, user_id=user.id, journal_id=selected.id, previous=before, new={"name": selected.name, "abbreviation": selected.abbreviation, "public_verification_show_amount": show_public_amounts})
         try:
             session.commit()

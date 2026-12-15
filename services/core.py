@@ -67,7 +67,7 @@ from services.docx_templates import (
     sha256_file,
     temp_docx_file,
 )
-from services.file_storage import put_file
+from services.file_storage import StoredFileError, put_file, read_file
 from services.revision_storage import RevisionStorage
 from services.template_service import active_loa_template, loa_template_bytes, mapped_template_values
 
@@ -401,7 +401,7 @@ def _verification_qr_block(url: str, label: str, styles) -> Table:
 
 def _qris_payment_block(journal: Journal, styles):
     """Return a payment-only QRIS block; never reuse it for verification."""
-    if not journal.qris_path or not Path(journal.qris_path).is_file():
+    if not read_journal_image(journal.qris_path):
         return None
     return Table(
         [
@@ -443,8 +443,9 @@ def _footer(canvas, doc):
 
 def _journal_header(journal: Journal, styles) -> list:
     logo = Spacer(1, 1 * mm)
-    if journal.logo_path and Path(journal.logo_path).is_file():
-        logo = Image(journal.logo_path)
+    logo_bytes = read_journal_image(journal.logo_path)
+    if logo_bytes:
+        logo = Image(io.BytesIO(logo_bytes))
         scale = min((30 * mm) / logo.imageWidth, (20 * mm) / logo.imageHeight)
         logo.drawWidth = logo.imageWidth * scale
         logo.drawHeight = logo.imageHeight * scale
@@ -484,9 +485,18 @@ def _authors_text(submission: Submission) -> str:
     return ", ".join(names) if names else submission.corresponding_author
 
 
-def _optional_image(path: str | None, width: float, height: float):
-    if path and Path(path).is_file():
-        return Image(path, width=width, height=height, kind="proportional")
+def read_journal_image(ref: str | None) -> bytes | None:
+    """Bytes of a journal image (logo, QRIS, stamp, signature); None if absent or unreadable."""
+    try:
+        return read_file(ref)
+    except StoredFileError:
+        return None
+
+
+def _optional_image(ref: str | None, width: float, height: float):
+    data = read_journal_image(ref)
+    if data:
+        return Image(io.BytesIO(data), width=width, height=height, kind="proportional")
     return Spacer(1, 1 * mm)
 
 
@@ -952,6 +962,22 @@ def store_private_upload(filename: str, content: bytes) -> str:
     randomized.parent.mkdir(parents=True, exist_ok=True)
     randomized.write_bytes(content)
     return str(randomized)
+
+
+SIGNATURE_MAX_BYTES = 1024 * 1024
+_SIGNATURE_TYPES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff"}
+
+
+def store_signature_upload(filename: str, content: bytes) -> str:
+    """Store the chief editor's signature image (PNG/JPG, at most 1 MB) and return its reference."""
+    suffix = Path(filename).suffix.lower()
+    if suffix not in _SIGNATURE_TYPES:
+        raise BusinessRuleError("Tanda tangan harus berupa file PNG atau JPG.")
+    if not content or len(content) > SIGNATURE_MAX_BYTES:
+        raise BusinessRuleError("Ukuran file tanda tangan maksimal 1 MB.")
+    if not content.startswith(_SIGNATURE_TYPES[suffix]):
+        raise BusinessRuleError("Isi file tidak sesuai dengan ekstensinya.")
+    return put_file("signatures", content, suffix)
 
 
 def store_loa_pdf(pdf_path: Path | None) -> str | None:

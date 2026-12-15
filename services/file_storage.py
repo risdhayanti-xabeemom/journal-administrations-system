@@ -19,9 +19,9 @@ from urllib.parse import quote, urlparse
 from config import settings
 
 SUPABASE_PREFIX = "supabase:"
-_KINDS = {"proofs", "loa"}
+_KINDS = {"proofs", "loa", "signatures"}
 _SUFFIXES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
-_KEY_RE = re.compile(r"(proofs|loa)/[0-9a-f]{32}\.(pdf|png|jpg|jpeg)")
+_KEY_RE = re.compile(r"(proofs|loa|signatures)/[0-9a-f]{32}\.(pdf|png|jpg|jpeg)")
 _MAX_BYTES = 25 * 1024 * 1024
 
 
