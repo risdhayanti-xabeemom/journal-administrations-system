@@ -38,6 +38,7 @@ from models import (
     User,
     UserJournal,
 )
+from services.file_storage import StoredFileError, read_file
 from services.core import (
     AuthorizationError,
     BusinessRuleError,
@@ -227,6 +228,15 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def stored_bytes(ref: str | None) -> bytes | None:
+    """Read a stored proof/LoA by reference; a storage outage becomes a warning, not a crash."""
+    try:
+        return read_file(ref)
+    except StoredFileError as exc:
+        st.warning(str(exc))
+        return None
 
 
 def notice_error(exc: Exception) -> None:
@@ -882,8 +892,9 @@ def loa_page(session, journal: Journal, user: User) -> None:
             cols[2].write(document.status.value)
             if document.docx_path and Path(document.docx_path).is_file():
                 cols[3].download_button("DOCX", Path(document.docx_path).read_bytes(), file_name=f"{document.document_number.replace('/', '-')}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"loa-docx-{document.id}")
-            if document.pdf_path and Path(document.pdf_path).is_file():
-                cols[4].download_button("PDF", Path(document.pdf_path).read_bytes(), file_name=f"{document.document_number.replace('/', '-')}.pdf", mime="application/pdf", key=f"loa-dl-{document.id}")
+            loa_pdf = stored_bytes(document.pdf_path)
+            if loa_pdf is not None:
+                cols[4].download_button("PDF", loa_pdf, file_name=f"{document.document_number.replace('/', '-')}.pdf", mime="application/pdf", key=f"loa-dl-{document.id}")
             if document.reissue_reason:
                 st.caption(f"Reissue reason: {document.reissue_reason}")
             if document.status == LoAStatus.VALID and st.button("Revoke", key=f"loa-revoke-{document.id}"):
@@ -1187,9 +1198,10 @@ def payment_verification_page(session, journal: Journal, user: User) -> None:
         with st.container(border=True):
             st.write(f"**{payment.invoice.invoice_number} · {payment.payer_name}**")
             st.caption(f"{payment.payment_date} · {money(payment.amount_paid, payment.invoice.currency)} · {payment.status.value}")
-            if payment.proof_path and Path(payment.proof_path).is_file():
+            proof_bytes = stored_bytes(payment.proof_path)
+            if proof_bytes is not None:
                 mime = mimetype_for(payment.proof_original_name)
-                st.download_button("View/download payment proof", Path(payment.proof_path).read_bytes(), file_name=payment.proof_original_name, mime=mime, key=f"proof-{payment.id}")
+                st.download_button("View/download payment proof", proof_bytes, file_name=payment.proof_original_name, mime=mime, key=f"proof-{payment.id}")
             if payment.author_notes:
                 st.write(f"Author note: {payment.author_notes}")
             note = st.text_area("Internal note", key=f"pay-note-{payment.id}")
@@ -1313,10 +1325,11 @@ def payment_verification_page(session, journal: Journal, user: User) -> None:
                 st.write(f"Amount received: {money(action_payment.amount_paid, action_payment.invoice.currency)}")
                 if action_payment.internal_notes:
                     st.write(f"Notes: {action_payment.internal_notes}")
-                if action_payment.proof_path and Path(action_payment.proof_path).is_file():
+                action_proof = stored_bytes(action_payment.proof_path)
+                if action_proof is not None:
                     st.download_button(
                         "View/download payment proof",
-                        Path(action_payment.proof_path).read_bytes(),
+                        action_proof,
                         file_name=action_payment.proof_original_name,
                         mime=mimetype_for(action_payment.proof_original_name),
                         key=f"verified-proof-{action_payment.id}",
