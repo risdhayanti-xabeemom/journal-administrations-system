@@ -135,7 +135,7 @@ def save_field_mapping(session: Session, template: DocumentTemplate, user: User,
     allowed_sources = {
         "loa_number", "recipient_name", "recipient_affiliation", "ojs_submission_id", "authors",
         "article_title", "volume", "issue", "publication_month", "publication_year", "loa_date",
-        "journal_url", "journal_email", "verification_qr",
+        "journal_url", "journal_email", "verification_qr", "signature",
     }
     invalid = sorted(set(mapping.values()) - allowed_sources)
     if invalid:

@@ -123,6 +123,8 @@ def _story_xml_parts(archive: ZipFile) -> list[str]:
 def _replace_text_in_root(root: etree._Element, replacements: dict[str, str]) -> int:
     count = 0
     paragraphs = root.xpath(".//w:p", namespaces=NS)
+    if root.tag == f"{{{WORD_NS}}}p":
+        paragraphs.insert(0, root)  # a paragraph passed as root must be searched too
     for paragraph in paragraphs:
         for old, new in replacements.items():
             if not old:
@@ -386,6 +388,98 @@ def inject_verification_qr(
     os.replace(temporary, path)
 
 
+SIGNATURE_PLACEHOLDER = "{{signature}}"
+_WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _inline_picture(relationship_id: str, width_emu: int, height_emu: int, docpr_id: int, name: str, descr: str) -> etree._Element:
+    return etree.fromstring(
+        f'<w:drawing xmlns:w="{WORD_NS}" xmlns:wp="{_WP_NS}" xmlns:a="{_A_NS}" xmlns:pic="{_PIC_NS}" xmlns:r="{_R_NS}">'
+        f'<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{width_emu}" cy="{height_emu}"/>'
+        f'<wp:docPr id="{docpr_id}" name="{html.escape(name, quote=True)}" descr="{html.escape(descr, quote=True)}"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="{_PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="{html.escape(name, quote=True)}"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{relationship_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width_emu}" cy="{height_emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+        f"</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+
+
+def _run_holding_text_offset(paragraph: etree._Element, offset: int) -> etree._Element | None:
+    cursor = 0
+    for run in paragraph.xpath(".//w:r", namespaces=NS):
+        length = sum(len(node.text or "") for node in run.xpath("./w:t", namespaces=NS))
+        if cursor <= offset < cursor + max(length, 1) and length:
+            return run
+        cursor += length
+    runs = paragraph.xpath(".//w:r", namespaces=NS)
+    return runs[0] if runs else None
+
+
+def inject_signature(docx_path: str | Path, image_bytes: bytes, *, width_mm: int = 40, height_mm: int = 16) -> int:
+    """Replace every {{signature}} placeholder with an inline image; return how many were filled."""
+    try:
+        with PILImage.open(io.BytesIO(image_bytes)) as probe:
+            fmt, (pixel_w, pixel_h) = probe.format, probe.size
+    except Exception as exc:
+        raise TemplateError("Signature image is not a valid PNG or JPEG.") from exc
+    if fmt not in {"PNG", "JPEG"} or pixel_w <= 0 or pixel_h <= 0:
+        raise TemplateError("Signature image must be PNG or JPEG.")
+    extension, content_type = ("png", "image/png") if fmt == "PNG" else ("jpeg", "image/jpeg")
+    scale = min((width_mm * 36000) / pixel_w, (height_mm * 36000) / pixel_h)
+    width_emu, height_emu = max(1, int(pixel_w * scale)), max(1, int(pixel_h * scale))
+
+    path = Path(docx_path)
+    with ZipFile(path, "r") as source_zip:
+        document_root = etree.fromstring(source_zip.read("word/document.xml"))
+        targets = []
+        for paragraph in document_root.xpath(".//w:p", namespaces=NS):
+            combined = "".join(node.text or "" for node in paragraph.xpath(".//w:t", namespaces=NS))
+            if SIGNATURE_PLACEHOLDER in combined:
+                targets.append((paragraph, combined.count(SIGNATURE_PLACEHOLDER), combined.find(SIGNATURE_PLACEHOLDER)))
+        if not targets:
+            return 0
+        relationships_name = "word/_rels/document.xml.rels"
+        relationships_root = etree.fromstring(source_zip.read(relationships_name))
+        numeric = [int(node.get("Id", "")[3:]) for node in relationships_root
+                   if node.get("Id", "").startswith("rId") and node.get("Id", "")[3:].isdigit()]
+        relationship_id = f"rId{max(numeric, default=0) + 1}"
+        media_name = f"signature.{extension}"
+        etree.SubElement(relationships_root, "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship", {
+            "Id": relationship_id, "Type": f"{_R_NS}/image", "Target": f"media/{media_name}",
+        })
+        existing_ids = [int(v) for v in document_root.xpath("//wp:docPr/@id", namespaces={"wp": _WP_NS}) if str(v).isdigit()]
+        next_id = max(existing_ids + [9901]) + 1
+        filled = 0
+        for paragraph, occurrences, start in targets:
+            run = _run_holding_text_offset(paragraph, start)
+            _replace_text_in_root(paragraph, {SIGNATURE_PLACEHOLDER: ""})
+            if run is None:
+                run = etree.SubElement(paragraph, f"{{{WORD_NS}}}r")
+            for _ in range(occurrences):
+                run.append(_inline_picture(relationship_id, width_emu, height_emu, next_id, media_name, "Chief editor signature"))
+                next_id += 1
+                filled += 1
+        content_types_root = etree.fromstring(source_zip.read("[Content_Types].xml"))
+        ct_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+        if not content_types_root.xpath(f"./ct:Default[@Extension='{extension}']", namespaces={"ct": ct_ns}):
+            etree.SubElement(content_types_root, f"{{{ct_ns}}}Default", {"Extension": extension, "ContentType": content_type})
+        changed = {
+            "word/document.xml": etree.tostring(document_root, xml_declaration=True, encoding="UTF-8", standalone=True),
+            relationships_name: etree.tostring(relationships_root, xml_declaration=True, encoding="UTF-8", standalone=True),
+            "[Content_Types].xml": etree.tostring(content_types_root, xml_declaration=True, encoding="UTF-8", standalone=True),
+        }
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.sig.tmp")
+        with ZipFile(temporary, "w", ZIP_DEFLATED) as output_zip:
+            for info in source_zip.infolist():
+                output_zip.writestr(info, changed.get(info.filename, source_zip.read(info.filename)))
+            output_zip.writestr(f"word/media/{media_name}", image_bytes)
+    os.replace(temporary, path)
+    return filled
+
+
 def pin_anchor_vertical_to_page(docx_path: str | Path, anchor_index: int, y_emu: int) -> None:
     """Pin an existing floating object to its audited page position without recreating it."""
     path = Path(docx_path)
@@ -507,13 +601,19 @@ def generate_from_template(
     qr_size_mm: int = 20,
     qr_placement: str = "bottom-right",
     qr_label: str = "Scan to Verify LoA",
+    signature_image: bytes | None = None,
 ) -> GeneratedLoA:
     replacements = {
         f"{{{{{key}}}}}": value
         for key, value in values.items()
         if not (key == "verification_qr" and qr_url and qr_placement == "template-placeholder")
+        and not (key == "signature" and signature_image)
     }
+    if not signature_image and "signature" not in values:
+        replacements[SIGNATURE_PLACEHOLDER] = ""  # placeholder without an image: leave it blank
     replace_docx_text(template_path, output_docx, replacements, require_all=False)
+    if signature_image:
+        inject_signature(output_docx, signature_image)
     if qr_url:
         inject_verification_qr(
             output_docx,

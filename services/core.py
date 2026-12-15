@@ -546,6 +546,7 @@ def _loa_context(
         "journal_url": journal.website or "",
         "journal_email": journal.contact_email or "",
         "verification_qr": "",
+        "signature": "",
     }
     context.update(overrides or {})
     return context
