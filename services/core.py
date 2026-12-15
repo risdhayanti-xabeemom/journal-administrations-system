@@ -67,6 +67,7 @@ from services.docx_templates import (
     sha256_file,
     temp_docx_file,
 )
+from services.file_storage import put_file
 from services.revision_storage import RevisionStorage
 from services.template_service import active_loa_template, loa_template_bytes, mapped_template_values
 
@@ -784,7 +785,7 @@ def issue_loa(
             f"The generated LoA is {generated.page_count} pages. Review the preview and explicitly allow issuance."
         )
     loa.docx_path = str(generated.docx_path)
-    loa.pdf_path = str(generated.pdf_path) if generated.pdf_path else None
+    loa.pdf_path = store_loa_pdf(generated.pdf_path)
     loa.document_hash = sha256_file(generated.pdf_path or generated.docx_path)
     if valid:
         valid.status = LoAStatus.SUPERSEDED
@@ -945,10 +946,21 @@ def validate_payment_upload(filename: str, content: bytes) -> str:
 
 def store_private_upload(filename: str, content: bytes) -> str:
     suffix = validate_payment_upload(filename, content)
+    if settings.file_storage_backend == "supabase":
+        return put_file("proofs", content, suffix)
     randomized = settings.upload_dir / f"{uuid.uuid4().hex}{suffix}"
     randomized.parent.mkdir(parents=True, exist_ok=True)
     randomized.write_bytes(content)
     return str(randomized)
+
+
+def store_loa_pdf(pdf_path: Path | None) -> str | None:
+    """Return the reference to keep in ``LoADocument.pdf_path`` for a freshly generated PDF."""
+    if pdf_path is None:
+        return None
+    if settings.file_storage_backend == "supabase":
+        return put_file("loa", Path(pdf_path).read_bytes(), ".pdf")
+    return str(pdf_path)
 
 
 def submit_payment(

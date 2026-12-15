@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 import json
 import base64
@@ -38,6 +39,9 @@ from models import (
     User,
     UserJournal,
 )
+from services.file_storage import StoredFileError, read_file
+from services.theme import theme_css
+from author_portal import render_author_portal
 from services.core import (
     AuthorizationError,
     BusinessRuleError,
@@ -118,7 +122,7 @@ st.markdown(
         --jas-cream: #F7EFD8;
         --jas-cream-deep: #F1E6C8;
         --jas-surface: #FFFDF7;
-        --jas-blue: #2F6FED;
+        --jas-accent: #2F6FED; --jas-accent-soft: #DCE8FF; --jas-accent-text: #1B4DB8;
         --jas-green-bg: #CFF3D3; --jas-green-text: #1B5E20;
         --jas-amber-bg: #FDE1A8; --jas-amber-text: #7A4800;
         --jas-purple-bg: #E6DAFB; --jas-purple-text: #3B1E8C;
@@ -156,7 +160,7 @@ st.markdown(
         transform: translate(1px,1px); box-shadow: 1px 1px 0 rgba(21,19,14,.9);
     }
     .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
-        background: var(--jas-blue) !important; color: #fff !important; border-color: var(--jas-ink) !important;
+        background: var(--jas-accent) !important; color: #fff !important; border-color: var(--jas-ink) !important;
     }
 
     /* Inputs */
@@ -180,15 +184,15 @@ st.markdown(
     /* Tabs */
     [data-testid="stTabs"] [data-baseweb="tab-list"] {gap: 4px; border-bottom: 2px solid var(--jas-ink);}
     [data-testid="stTabs"] button[role="tab"] {font-weight: 600; color: #6b6450;}
-    [data-testid="stTabs"] button[aria-selected="true"] {color: var(--jas-blue) !important;}
-    [data-testid="stTabs"] [data-baseweb="tab-highlight"] {background-color: var(--jas-blue) !important; height: 3px;}
+    [data-testid="stTabs"] button[aria-selected="true"] {color: var(--jas-accent) !important;}
+    [data-testid="stTabs"] [data-baseweb="tab-highlight"] {background-color: var(--jas-accent) !important; height: 3px;}
 
     /* Sidebar navigation */
     [data-testid="stSidebar"] [data-testid="stRadio"] label {
         padding: 6px 10px; border-radius: 10px; width: 100%;
     }
     [data-testid="stSidebar"] [data-testid="stRadio"] label:hover {background: rgba(21,19,14,.06);}
-    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {background: var(--jas-blue);}
+    [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {background: var(--jas-accent);}
     [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) p {color: #fff !important; font-weight: 600;}
 
     /* Alerts */
@@ -219,7 +223,7 @@ st.markdown(
         padding: 28px 32px; box-shadow: var(--jas-shadow-lg); margin-bottom: 1.5rem;
     }
 
-    .jas-eyebrow {color: var(--jas-blue); font-weight: 700; letter-spacing: .04em; font-size: .78rem;}
+    .jas-eyebrow {color: var(--jas-accent); font-weight: 700; letter-spacing: .04em; font-size: .78rem;}
     .jas-muted {color: #6b6450; font-size: .9rem;}
     .jas-valid {padding: 18px; border: 2px solid var(--jas-ink); background: var(--jas-green-bg); color: var(--jas-green-text); border-radius: 14px; box-shadow: var(--jas-shadow-sm);}
     .jas-invalid {padding: 18px; border: 2px solid var(--jas-ink); background: var(--jas-red-bg); color: var(--jas-red-text); border-radius: 14px; box-shadow: var(--jas-shadow-sm);}
@@ -227,6 +231,31 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+@st.cache_data(ttl=300, max_entries=64, show_spinner=False)
+def _read_remote(ref: str) -> bytes | None:
+    return read_file(ref)
+
+
+def stored_bytes(ref: str | None) -> bytes | None:
+    """Read a stored proof/LoA by reference.
+
+    Remote (Supabase) reads are cached per reference and, after a storage failure, skipped for 30 s so a
+    list of rows cannot trigger one slow request per row on every rerun. Local legacy paths are read directly.
+    """
+    if not ref:
+        return None
+    if not ref.startswith("supabase:"):
+        return read_file(ref)
+    if time.time() < st.session_state.get("_storage_down_until", 0.0):
+        return None
+    try:
+        return _read_remote(ref)
+    except StoredFileError as exc:
+        st.session_state["_storage_down_until"] = time.time() + 30
+        st.warning(str(exc))
+        return None
 
 
 def notice_error(exc: Exception) -> None:
@@ -310,61 +339,7 @@ def render_verification(token: str) -> None:
 
 
 def render_author_payment(token: str) -> None:
-    st.markdown('<div class="jas-eyebrow">Secure author payment confirmation</div>', unsafe_allow_html=True)
-    st.title("Payment confirmation")
-    with SessionLocal() as session:
-        invoice = find_invoice_by_author_token(session, token)
-        if not invoice:
-            st.error("This secure link is invalid or expired.")
-            return
-        st.info(f"{invoice.journal.name} · Invoice {invoice.invoice_number}")
-        st.subheader(invoice.submission.manuscript_title)
-        col1, col2 = st.columns(2)
-        col1.metric("Total payment", money(invoice.total_amount, invoice.currency))
-        col2.metric("Current status", invoice.status.value.replace("_", " ").title())
-        st.write("**Payment instructions**")
-        st.write(f"Method: {invoice.payment_method or 'Contact the journal administration'}")
-        st.write(f"Bank: {invoice.journal.bank_name or 'Not configured'}")
-        st.write(f"Account: {invoice.journal.bank_account or 'Not configured'}")
-        st.write(f"Account holder: {invoice.journal.account_holder or 'Not configured'}")
-        existing = session.scalar(select(Payment).where(Payment.invoice_id == invoice.id).order_by(Payment.submitted_at.desc()))
-        if existing:
-            st.caption(f"Latest confirmation: {existing.status.value} ({existing.submitted_at:%Y-%m-%d %H:%M})")
-            if existing.status == PaymentStatus.REJECTED and existing.internal_notes:
-                st.warning(f"Correction requested: {existing.internal_notes}")
-        if invoice.status in {InvoiceStatus.PAID, InvoiceStatus.CANCELLED}:
-            st.success("No further payment confirmation is required.") if invoice.status == InvoiceStatus.PAID else st.error("This invoice has been cancelled.")
-            return
-        with st.form("author-payment-form", clear_on_submit=False):
-            payer = st.text_input("Payer name")
-            method = st.text_input("Bank / payment method")
-            paid_date = st.date_input("Payment date", value=date.today(), max_value=date.today())
-            amount = st.number_input("Amount paid", min_value=0.0, value=float(invoice.total_amount), step=1000.0)
-            proof = st.file_uploader("Proof of payment (PDF, PNG, JPG; max 5 MB)", type=["pdf", "png", "jpg", "jpeg"])
-            notes = st.text_area("Optional notes")
-            sent = st.form_submit_button("Submit payment confirmation", type="primary", use_container_width=True)
-        if sent:
-            if not payer.strip() or not method.strip() or proof is None:
-                st.error("Payer name, payment method, and proof are required.")
-                return
-            try:
-                submit_payment(
-                    session,
-                    invoice,
-                    payer_name=payer,
-                    payment_method=method,
-                    payment_date=paid_date,
-                    amount_paid=Decimal(str(amount)),
-                    upload_name=proof.name,
-                    upload_content=proof.getvalue(),
-                    notes=notes or None,
-                )
-                session.commit()
-                st.success("Payment confirmation submitted for verification.")
-                st.rerun()
-            except Exception as exc:
-                session.rollback()
-                notice_error(exc)
+    render_author_portal(token)
 
 
 def render_login() -> None:
@@ -882,8 +857,9 @@ def loa_page(session, journal: Journal, user: User) -> None:
             cols[2].write(document.status.value)
             if document.docx_path and Path(document.docx_path).is_file():
                 cols[3].download_button("DOCX", Path(document.docx_path).read_bytes(), file_name=f"{document.document_number.replace('/', '-')}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"loa-docx-{document.id}")
-            if document.pdf_path and Path(document.pdf_path).is_file():
-                cols[4].download_button("PDF", Path(document.pdf_path).read_bytes(), file_name=f"{document.document_number.replace('/', '-')}.pdf", mime="application/pdf", key=f"loa-dl-{document.id}")
+            loa_pdf = stored_bytes(document.pdf_path)
+            if loa_pdf is not None:
+                cols[4].download_button("PDF", loa_pdf, file_name=f"{document.document_number.replace('/', '-')}.pdf", mime="application/pdf", key=f"loa-dl-{document.id}")
             if document.reissue_reason:
                 st.caption(f"Reissue reason: {document.reissue_reason}")
             if document.status == LoAStatus.VALID and st.button("Revoke", key=f"loa-revoke-{document.id}"):
@@ -1187,9 +1163,10 @@ def payment_verification_page(session, journal: Journal, user: User) -> None:
         with st.container(border=True):
             st.write(f"**{payment.invoice.invoice_number} · {payment.payer_name}**")
             st.caption(f"{payment.payment_date} · {money(payment.amount_paid, payment.invoice.currency)} · {payment.status.value}")
-            if payment.proof_path and Path(payment.proof_path).is_file():
+            proof_bytes = stored_bytes(payment.proof_path)
+            if proof_bytes is not None:
                 mime = mimetype_for(payment.proof_original_name)
-                st.download_button("View/download payment proof", Path(payment.proof_path).read_bytes(), file_name=payment.proof_original_name, mime=mime, key=f"proof-{payment.id}")
+                st.download_button("View/download payment proof", proof_bytes, file_name=payment.proof_original_name, mime=mime, key=f"proof-{payment.id}")
             if payment.author_notes:
                 st.write(f"Author note: {payment.author_notes}")
             note = st.text_area("Internal note", key=f"pay-note-{payment.id}")
@@ -1313,10 +1290,11 @@ def payment_verification_page(session, journal: Journal, user: User) -> None:
                 st.write(f"Amount received: {money(action_payment.amount_paid, action_payment.invoice.currency)}")
                 if action_payment.internal_notes:
                     st.write(f"Notes: {action_payment.internal_notes}")
-                if action_payment.proof_path and Path(action_payment.proof_path).is_file():
+                action_proof = stored_bytes(action_payment.proof_path)
+                if action_proof is not None:
                     st.download_button(
                         "View/download payment proof",
-                        Path(action_payment.proof_path).read_bytes(),
+                        action_proof,
                         file_name=action_payment.proof_original_name,
                         mime=mimetype_for(action_payment.proof_original_name),
                         key=f"verified-proof-{action_payment.id}",
@@ -1801,6 +1779,7 @@ def main() -> None:
         st.sidebar.caption(user.role.value.replace("_", " ").title())
         journal_id = st.sidebar.selectbox("Active journal", [str(x.id) for x in journals], format_func=lambda value: next(f"{x.abbreviation} · {x.name}" for x in journals if str(x.id) == value))
         journal = next(x for x in journals if str(x.id) == journal_id)
+        st.markdown(theme_css(journal.abbreviation), unsafe_allow_html=True)
 
         search = st.sidebar.text_input("Global search", placeholder="ID, title, author, DOI…")
         if search.strip():

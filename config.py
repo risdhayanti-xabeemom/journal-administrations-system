@@ -92,6 +92,10 @@ class Settings:
     revision_supabase_url: str | None = _secret("REVISION_SUPABASE_URL")
     revision_supabase_service_role_key: str | None = _secret("REVISION_SUPABASE_SERVICE_ROLE_KEY")
     revision_supabase_bucket: str = _secret("REVISION_SUPABASE_BUCKET", "jas-private-revisions") or "jas-private-revisions"
+    file_storage_backend: str = (_secret("FILE_STORAGE_BACKEND", "local") or "local").lower()
+    supabase_url: str | None = _secret("SUPABASE_URL") or _secret("REVISION_SUPABASE_URL")
+    supabase_service_role_key: str | None = _secret("SUPABASE_SERVICE_ROLE_KEY") or _secret("REVISION_SUPABASE_SERVICE_ROLE_KEY")
+    supabase_bucket: str = _secret("SUPABASE_BUCKET") or _secret("REVISION_SUPABASE_BUCKET") or "jas-private"
     revision_max_file_bytes: int = int(_secret("REVISION_MAX_FILE_BYTES", "20971520") or 20971520)
     revision_default_mode: str = (_secret("REVISION_DEFAULT_MODE", "REVIEWER_DRIVEN") or "REVIEWER_DRIVEN").upper()
     revision_highlight_style: str = (_secret("REVISION_HIGHLIGHT_STYLE", "yellow") or "yellow").lower()
