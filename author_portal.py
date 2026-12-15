@@ -75,7 +75,10 @@ def invoice_chip(invoice_status: InvoiceStatus, latest_payment_status: PaymentSt
 
 
 def _show_error(exc: Exception) -> None:
-    if isinstance(exc, (BusinessRuleError, ValueError, StoredFileError)):
+    if isinstance(exc, StoredFileError):
+        # Never show storage/config details to authors.
+        st.error("Penyimpanan file sedang bermasalah. Coba lagi nanti atau hubungi admin jurnal.")
+    elif isinstance(exc, (BusinessRuleError, ValueError)):
         st.error(str(exc))
     else:
         st.error("Terjadi kesalahan. Silakan coba lagi atau hubungi admin jurnal.")

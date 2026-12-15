@@ -115,3 +115,23 @@ def test_put_file_supabase_returns_prefixed_ref(monkeypatch):
     )
     ref = file_storage.put_file("proofs", b"abc", ".jpg")
     assert re.fullmatch(r"supabase:proofs/[0-9a-f]{32}\.jpg", ref)
+
+
+@pytest.mark.parametrize("exc", [ConnectionResetError("reset"), __import__("http.client").client.IncompleteRead(b"x")])
+def test_midstream_network_failures_become_stored_file_error(exc):
+    def opener(request, timeout=None):
+        raise exc
+
+    with pytest.raises(StoredFileError) as info:
+        _client(opener).read("loa/" + "a" * 32 + ".pdf")
+    assert "supabase.co" not in str(info.value)
+
+
+def test_private_bucket_check_is_done_once_per_client():
+    fake = FakeSupabase()
+    client = _client(fake)
+    key = client.put("loa", b"x", ".pdf")
+    client.read(key)
+    client.read(key)
+    bucket_checks = [r for r in fake.requests if "/bucket/" in r.full_url]
+    assert len(bucket_checks) == 1

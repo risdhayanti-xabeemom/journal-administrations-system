@@ -155,3 +155,16 @@ def test_portal_after_window_hides_download_and_explains(tmp_path, monkeypatch):
 def test_portal_uses_journal_accent(tmp_path, monkeypatch):
     db, token = _seed(tmp_path, monkeypatch, abbreviation="ELKOLIND")
     assert "--jas-accent:#15803D" in _texts(_run(db, token))
+
+
+def test_storage_errors_are_shown_in_indonesian_without_config_details():
+    def script() -> None:
+        import author_portal
+        from services.file_storage import StoredFileError
+
+        author_portal._show_error(StoredFileError("Supabase storage is not configured (SUPABASE_URL / KEY)."))
+
+    app = AppTest.from_function(script, default_timeout=20).run()
+    assert not app.exception
+    text = " ".join(e.value for e in app.error)
+    assert "Penyimpanan" in text and "SUPABASE" not in text.upper() and "configured" not in text

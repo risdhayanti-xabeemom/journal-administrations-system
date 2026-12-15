@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 import json
 import base64
@@ -232,11 +233,27 @@ st.markdown(
 )
 
 
+@st.cache_data(ttl=300, max_entries=64, show_spinner=False)
+def _read_remote(ref: str) -> bytes | None:
+    return read_file(ref)
+
+
 def stored_bytes(ref: str | None) -> bytes | None:
-    """Read a stored proof/LoA by reference; a storage outage becomes a warning, not a crash."""
-    try:
+    """Read a stored proof/LoA by reference.
+
+    Remote (Supabase) reads are cached per reference and, after a storage failure, skipped for 30 s so a
+    list of rows cannot trigger one slow request per row on every rerun. Local legacy paths are read directly.
+    """
+    if not ref:
+        return None
+    if not ref.startswith("supabase:"):
         return read_file(ref)
+    if time.time() < st.session_state.get("_storage_down_until", 0.0):
+        return None
+    try:
+        return _read_remote(ref)
     except StoredFileError as exc:
+        st.session_state["_storage_down_until"] = time.time() + 30
         st.warning(str(exc))
         return None
 

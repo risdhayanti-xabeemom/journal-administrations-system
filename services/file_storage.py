@@ -7,6 +7,7 @@ A stored file is identified by one string reference:
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -41,6 +42,7 @@ class SupabaseFileStorage:
         self.key = service_role_key
         self.bucket = bucket
         self._open = opener
+        self._bucket_is_private = False
 
     def _request(self, method: str, url: str, *, content: bytes | None = None, mime: str | None = None) -> bytes:
         headers = {"Authorization": f"Bearer {self.key}", "apikey": self.key}
@@ -50,7 +52,7 @@ class SupabaseFileStorage:
         try:
             with self._open(request, timeout=45) as response:
                 return response.read(_MAX_BYTES + 1)
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (OSError, http.client.HTTPException) as exc:  # includes URLError, TimeoutError, resets
             # Never echo upstream URLs or bodies; the status code / reason is enough to diagnose.
             detail = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
             raise StoredFileError(f"Private file storage is unavailable ({method} {detail}).") from exc
@@ -62,12 +64,15 @@ class SupabaseFileStorage:
         return f"{self.base}/{prefix}/{quote(self.bucket)}/{quote(key, safe='/')}"
 
     def _ensure_private_bucket(self) -> None:
+        if self._bucket_is_private:
+            return
         try:
             metadata = json.loads(self._request("GET", f"{self.base}/bucket/{quote(self.bucket)}"))
         except (ValueError, TypeError) as exc:
             raise StoredFileError("Private bucket metadata could not be verified.") from exc
         if not isinstance(metadata, dict) or metadata.get("public") is not False:
             raise StoredFileError("Storage bucket must be PRIVATE. Nothing was uploaded or downloaded.")
+        self._bucket_is_private = True
 
     def put(self, kind: str, content: bytes, suffix: str) -> str:
         if kind not in _KINDS or suffix not in _SUFFIXES:
