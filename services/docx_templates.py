@@ -393,6 +393,7 @@ _WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
 
 def _inline_picture(relationship_id: str, width_emu: int, height_emu: int, docpr_id: int, name: str, descr: str) -> etree._Element:
@@ -435,7 +436,7 @@ def inject_signature(docx_path: str | Path, image_bytes: bytes, *, width_mm: int
     with ZipFile(path, "r") as source_zip:
         document_root = etree.fromstring(source_zip.read("word/document.xml"))
         targets = []
-        for paragraph in document_root.xpath(".//w:p", namespaces=NS):
+        for paragraph in document_root.xpath(".//w:p[not(ancestor::mc:Fallback)]", namespaces={**NS, "mc": _MC_NS}):
             combined = "".join(node.text or "" for node in paragraph.xpath(".//w:t", namespaces=NS))
             if SIGNATURE_PLACEHOLDER in combined:
                 targets.append((paragraph, combined.count(SIGNATURE_PLACEHOLDER), combined.find(SIGNATURE_PLACEHOLDER)))

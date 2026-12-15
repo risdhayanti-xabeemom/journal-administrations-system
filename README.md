@@ -295,3 +295,21 @@ Author membuka tautan `/payment/<token>` dari invoice: mengunggah bukti transfer
 memverifikasi pembayaran, LoA dapat diunduh selama 7 hari (`LOA_WINDOW_DAYS` di `services/author_loa.py`).
 Setelah itu tombol unduh hilang, tetapi dokumen LoA dan QR verifikasinya tetap valid; admin masih bisa mengunduhnya.
 Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/theme.py`.
+
+
+## Nomor LoA di pratinjau dan tanda tangan terpisah
+
+- **Nomor di pratinjau:** pratinjau LoA memuat nomor yang akan dipakai (urutan berikutnya). Nomor ini hanya
+  "diintip", belum dipesan, dan baru terpakai saat LoA diterbitkan.
+- **Tanda tangan chief editor:** unggah gambar PNG/JPG (maks 1 MB) di menu Journals, kolom *Editor signature*.
+  Gambar disimpan di penyimpanan privat dan tidak ada di template Word. Di template, taruh satu baris
+  `{{signature}}` di atas nama editor; baris itu diganti gambar tanda tangan di pratinjau dan LoA terbit.
+  Template tanpa `{{signature}}` berjalan seperti biasa.
+- Bila template memuat `{{signature}}` tetapi tanda tangan belum diunggah, pratinjau tetap jalan (kosong) dan
+  penerbitan LoA ditolak.
+- Template JASENS yang sudah berisi `{{signature}}`: `templates/loa/jasens/v2/Draft_LoA_JASENS_signature.docx`
+  (unggah sebagai versi baru di halaman template). Untuk template lain:
+  `python scripts/add_signature_placeholder.py SRC.docx DST.docx "Nama Editor"`, lalu periksa pratinjaunya.
+  Template ELKOLIND saat ini sudah memiliki tanda tangan dan stempel tertanam; hapus dulu gambar itu dari
+  template bila ingin memakai tanda tangan terpisah.
+- Jangan pernah meng-commit gambar tanda tangan asli ke repo.

@@ -60,6 +60,7 @@ from services.core import (
     issue_receipt,
     generate_loa_preview,
     peek_next_document_number,
+    signature_status,
     journals_for_user,
     log_audit,
     money,
@@ -818,6 +819,9 @@ def loa_page(session, journal: Journal, user: User) -> None:
                 st.error(f"Overflow warning: this preview is {preview_state['page_count']} pages. Review every page before issuing.")
             if preview_state.get("number"):
                 st.caption(f"Nomor perkiraan: {preview_state['number']}. Belum dipesan; dapat berubah bila LoA lain terbit lebih dulu.")
+            needs_signature, has_signature = signature_status(session, journal)
+            if needs_signature and not has_signature:
+                st.warning("Template memuat {{signature}}, tetapi tanda tangan chief editor belum diunggah (menu Journals). Pratinjau ini tanpa tanda tangan dan LoA belum bisa diterbitkan.")
             preview_docx = Path(preview_state["docx_path"])
             preview_pdf = Path(preview_state["pdf_path"]) if preview_state.get("pdf_path") else None
             downloads = st.columns(2)
@@ -832,6 +836,7 @@ def loa_page(session, journal: Journal, user: User) -> None:
             reason = st.text_area("Reason for reissue (required)", key=f"reissue-reason-{submission.id}") if current else None
             label = "Reissue LoA" if current else "Issue LoA"
             can_issue = (preview_state.get("page_count", 0) <= 1 or overflow_allowed) and (not current or bool((reason or "").strip()))
+            can_issue = can_issue and not (needs_signature and not has_signature)
             if st.button(label, type="primary", disabled=not can_issue, key=f"issue-{submission.id}"):
                 try:
                     issued = issue_loa(

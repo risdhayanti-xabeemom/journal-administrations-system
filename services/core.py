@@ -61,7 +61,9 @@ from services.docx_templates import (
     GeneratedLoA,
     INDONESIAN_MONTHS,
     PDFConverterUnavailable,
+    SIGNATURE_PLACEHOLDER,
     TemplateError,
+    extract_placeholders,
     generate_from_template,
     indonesian_date,
     sha256_file,
@@ -552,6 +554,22 @@ def _loa_context(
     return context
 
 
+SIGNATURE_REQUIRED_MESSAGE = "Unggah tanda tangan chief editor di Settings sebelum menerbitkan LoA."
+
+
+def signature_status(session: Session, journal: Journal) -> tuple[bool, bool]:
+    """(active LoA template has a {{signature}} placeholder, journal has a readable signature image)."""
+    template = active_loa_template(session, journal.id)
+    if template is None:
+        return False, False
+    try:
+        with temp_docx_file(loa_template_bytes(template)) as path:
+            has_placeholder = SIGNATURE_PLACEHOLDER in extract_placeholders(path)
+    except Exception:  # template storage trouble must not break the page that only wants a hint
+        return False, False
+    return has_placeholder, bool(has_placeholder and read_journal_image(journal.signature_path))
+
+
 def _generate_template_loa(
     template: DocumentTemplate,
     submission: Submission,
@@ -574,6 +592,12 @@ def _generate_template_loa(
     # The master template lives in private Storage, not local disk (which Streamlit Cloud
     # wipes on every reboot/redeploy); materialize it as a temp file for the DOCX engine.
     with temp_docx_file(loa_template_bytes(template, storage=storage)) as template_path:
+        wants_signature = SIGNATURE_PLACEHOLDER in extract_placeholders(template_path)
+        signature_image = read_journal_image(submission.journal.signature_path) if wants_signature else None
+        # Only issuance passes a verification token; a preview renders the placeholder blank,
+        # an issued LoA must never go out without the editor's signature.
+        if wants_signature and not signature_image and verification_token is not None:
+            raise BusinessRuleError(SIGNATURE_REQUIRED_MESSAGE)
         return generate_from_template(
             template_path,
             output_dir / f"{output_stem}.docx",
@@ -585,6 +609,7 @@ def _generate_template_loa(
             qr_size_mm=submission.journal.loa_qr_size_mm,
             qr_placement=submission.journal.loa_qr_placement,
             qr_label="Scan to Verify LoA",
+            signature_image=signature_image,
         )
 
 
