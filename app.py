@@ -38,6 +38,7 @@ from models import (
     SubmissionReviewer,
     User,
     UserJournal,
+    DocumentType,
 )
 from services.file_storage import StoredFileError, read_file
 from services.theme import theme_css
@@ -58,6 +59,8 @@ from services.core import (
     issue_loa,
     issue_receipt,
     generate_loa_preview,
+    peek_next_document_number,
+    signature_status,
     journals_for_user,
     log_audit,
     money,
@@ -66,6 +69,7 @@ from services.core import (
     revoke_loa,
     submit_payment,
     store_private_upload,
+    save_journal_images,
     update_editorial_status,
     update_publication_status,
     verify_payment,
@@ -259,7 +263,7 @@ def stored_bytes(ref: str | None) -> bytes | None:
 
 
 def notice_error(exc: Exception) -> None:
-    if isinstance(exc, (BusinessRuleError, AuthorizationError, ValueError, IntegrityError, PDFConversionError, PDFConverterUnavailable, TemplateError)):
+    if isinstance(exc, (BusinessRuleError, AuthorizationError, ValueError, IntegrityError, PDFConversionError, PDFConverterUnavailable, TemplateError, StoredFileError)):
         st.error(str(exc.orig) if isinstance(exc, IntegrityError) else str(exc))
         retained = getattr(exc, "docx_path", None)
         if retained and Path(retained).is_file():
@@ -802,6 +806,7 @@ def loa_page(session, journal: Journal, user: User) -> None:
                     "page_count": preview.page_count,
                     "printed_date": printed_date.isoformat(),
                     "overrides": overrides,
+                    "number": peek_next_document_number(session, journal, DocumentType.LOA, printed_date),
                 }
                 st.rerun()
             except Exception as exc:
@@ -812,6 +817,11 @@ def loa_page(session, journal: Journal, user: User) -> None:
             st.warning("DRAFT PREVIEW — NOT ISSUED")
             if preview_state.get("page_count", 0) > 1:
                 st.error(f"Overflow warning: this preview is {preview_state['page_count']} pages. Review every page before issuing.")
+            if preview_state.get("number"):
+                st.caption(f"Nomor perkiraan: {preview_state['number']}. Belum dipesan; dapat berubah bila LoA lain terbit lebih dulu.")
+            needs_signature, has_signature = signature_status(session, journal)
+            if needs_signature and not has_signature:
+                st.warning("Template memuat {{signature}}, tetapi tanda tangan chief editor belum diunggah (menu Journals). Pratinjau ini tanpa tanda tangan dan LoA belum bisa diterbitkan.")
             preview_docx = Path(preview_state["docx_path"])
             preview_pdf = Path(preview_state["pdf_path"]) if preview_state.get("pdf_path") else None
             downloads = st.columns(2)
@@ -826,6 +836,7 @@ def loa_page(session, journal: Journal, user: User) -> None:
             reason = st.text_area("Reason for reissue (required)", key=f"reissue-reason-{submission.id}") if current else None
             label = "Reissue LoA" if current else "Issue LoA"
             can_issue = (preview_state.get("page_count", 0) <= 1 or overflow_allowed) and (not current or bool((reason or "").strip()))
+            can_issue = can_issue and not (needs_signature and not has_signature)
             if st.button(label, type="primary", disabled=not can_issue, key=f"issue-{submission.id}"):
                 try:
                     issued = issue_loa(
@@ -1462,6 +1473,7 @@ def journals_page(session, selected: Journal, user: User) -> None:
         st.subheader("Journal assets")
         logo_upload = st.file_uploader("Logo (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-logo")
         signature_upload = st.file_uploader("Editor signature (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-signature")
+        st.caption("Tanda tangan tersimpan" if selected.signature_path else "Belum ada tanda tangan")
         stamp_upload = st.file_uploader("Stamp / seal (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-stamp")
         qris_upload = st.file_uploader("QRIS image (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-qris")
         saved = st.form_submit_button("Save journal settings", type="primary")
@@ -1480,14 +1492,17 @@ def journals_page(session, selected: Journal, user: User) -> None:
         set_public_amount_visibility(session, selected.id, show_public_amounts)
         selected.default_volume, selected.default_issue = default_volume or None, default_issue or None
         selected.default_publication_month, selected.default_publication_year = default_month or None, int(default_year) or None
-        for upload, attribute in [
-            (logo_upload, "logo_path"),
-            (signature_upload, "signature_path"),
-            (stamp_upload, "stamp_path"),
-            (qris_upload, "qris_path"),
-        ]:
-            if upload is not None:
-                setattr(selected, attribute, store_private_upload(upload.name, upload.getvalue()))
+        try:
+            save_journal_images(selected, [
+                (logo_upload, "logo_path"),
+                (signature_upload, "signature_path"),
+                (stamp_upload, "stamp_path"),
+                (qris_upload, "qris_path"),
+            ])
+        except (BusinessRuleError, StoredFileError) as exc:
+            session.rollback()
+            notice_error(exc)
+            return
         log_audit(session, action="JOURNAL_SETTINGS_CHANGED", object_type="journal", object_id=selected.id, user_id=user.id, journal_id=selected.id, previous=before, new={"name": selected.name, "abbreviation": selected.abbreviation, "public_verification_show_amount": show_public_amounts})
         try:
             session.commit()

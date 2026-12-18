@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 
 import pandas as pd
 import qrcode
+from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -61,13 +62,15 @@ from services.docx_templates import (
     GeneratedLoA,
     INDONESIAN_MONTHS,
     PDFConverterUnavailable,
+    SIGNATURE_PLACEHOLDER,
     TemplateError,
+    extract_placeholders,
     generate_from_template,
     indonesian_date,
     sha256_file,
     temp_docx_file,
 )
-from services.file_storage import put_file
+from services.file_storage import StoredFileError, put_file, read_file
 from services.revision_storage import RevisionStorage
 from services.template_service import active_loa_template, loa_template_bytes, mapped_template_values
 
@@ -290,6 +293,10 @@ def next_document_number(session: Session, journal: Journal, document_type: Docu
             value = sequence.current_value
         session.flush()
 
+    return _format_document_number(journal, document_type, issue_date, value)
+
+
+def _format_document_number(journal: Journal, document_type: DocumentType, issue_date: date, value: int) -> str:
     template = {
         DocumentType.LOA: journal.loa_number_format,
         DocumentType.INVOICE: journal.invoice_number_format,
@@ -305,6 +312,18 @@ def next_document_number(session: Session, journal: Journal, document_type: Docu
         )
     except (KeyError, ValueError) as exc:
         raise BusinessRuleError(f"Invalid numbering format for {document_type.value}: {exc}") from exc
+
+
+def peek_next_document_number(session: Session, journal: Journal, document_type: DocumentType, issue_date: date) -> str:
+    """The number the next document would get. Read-only: nothing is reserved or written."""
+    current = session.scalar(
+        select(DocumentSequence.current_value).where(
+            DocumentSequence.journal_id == journal.id,
+            DocumentSequence.document_type == document_type,
+            DocumentSequence.year == issue_date.year,
+        )
+    )
+    return _format_document_number(journal, document_type, issue_date, (current or 0) + 1)
 
 
 def create_verification(
@@ -401,7 +420,7 @@ def _verification_qr_block(url: str, label: str, styles) -> Table:
 
 def _qris_payment_block(journal: Journal, styles):
     """Return a payment-only QRIS block; never reuse it for verification."""
-    if not journal.qris_path or not Path(journal.qris_path).is_file():
+    if not read_journal_image(journal.qris_path):
         return None
     return Table(
         [
@@ -443,8 +462,9 @@ def _footer(canvas, doc):
 
 def _journal_header(journal: Journal, styles) -> list:
     logo = Spacer(1, 1 * mm)
-    if journal.logo_path and Path(journal.logo_path).is_file():
-        logo = Image(journal.logo_path)
+    logo_bytes = read_journal_image(journal.logo_path)
+    if logo_bytes:
+        logo = Image(io.BytesIO(logo_bytes))
         scale = min((30 * mm) / logo.imageWidth, (20 * mm) / logo.imageHeight)
         logo.drawWidth = logo.imageWidth * scale
         logo.drawHeight = logo.imageHeight * scale
@@ -484,9 +504,18 @@ def _authors_text(submission: Submission) -> str:
     return ", ".join(names) if names else submission.corresponding_author
 
 
-def _optional_image(path: str | None, width: float, height: float):
-    if path and Path(path).is_file():
-        return Image(path, width=width, height=height, kind="proportional")
+def read_journal_image(ref: str | None) -> bytes | None:
+    """Bytes of a journal image (logo, QRIS, stamp, signature); None if absent or unreadable."""
+    try:
+        return read_file(ref)
+    except StoredFileError:
+        return None
+
+
+def _optional_image(ref: str | None, width: float, height: float):
+    data = read_journal_image(ref)
+    if data:
+        return Image(io.BytesIO(data), width=width, height=height, kind="proportional")
     return Spacer(1, 1 * mm)
 
 
@@ -520,9 +549,27 @@ def _loa_context(
         "journal_url": journal.website or "",
         "journal_email": journal.contact_email or "",
         "verification_qr": "",
+        "signature": "",
     }
     context.update(overrides or {})
     return context
+
+
+DRAFT_PREVIEW_LABEL = "DRAFT PREVIEW — BUKAN LoA RESMI"
+SIGNATURE_REQUIRED_MESSAGE = "Unggah tanda tangan chief editor di menu Journals sebelum menerbitkan LoA."
+
+
+def signature_status(session: Session, journal: Journal) -> tuple[bool, bool]:
+    """(active LoA template has a {{signature}} placeholder, journal has a readable signature image)."""
+    template = active_loa_template(session, journal.id)
+    if template is None:
+        return False, False
+    try:
+        with temp_docx_file(loa_template_bytes(template)) as path:
+            has_placeholder = SIGNATURE_PLACEHOLDER in extract_placeholders(path)
+    except Exception:  # template storage trouble must not break the page that only wants a hint
+        return False, False
+    return has_placeholder, bool(has_placeholder and read_journal_image(journal.signature_path))
 
 
 def _generate_template_loa(
@@ -547,6 +594,12 @@ def _generate_template_loa(
     # The master template lives in private Storage, not local disk (which Streamlit Cloud
     # wipes on every reboot/redeploy); materialize it as a temp file for the DOCX engine.
     with temp_docx_file(loa_template_bytes(template, storage=storage)) as template_path:
+        wants_signature = SIGNATURE_PLACEHOLDER in extract_placeholders(template_path)
+        signature_image = read_journal_image(submission.journal.signature_path) if wants_signature else None
+        # Only issuance passes a verification token; a preview renders the placeholder blank,
+        # an issued LoA must never go out without the editor's signature.
+        if wants_signature and not signature_image and verification_token is not None:
+            raise BusinessRuleError(SIGNATURE_REQUIRED_MESSAGE)
         return generate_from_template(
             template_path,
             output_dir / f"{output_stem}.docx",
@@ -558,6 +611,8 @@ def _generate_template_loa(
             qr_size_mm=submission.journal.loa_qr_size_mm,
             qr_placement=submission.journal.loa_qr_placement,
             qr_label="Scan to Verify LoA",
+            signature_image=signature_image,
+            draft_label=DRAFT_PREVIEW_LABEL if verification_token is None else None,
         )
 
 
@@ -575,11 +630,12 @@ def generate_loa_preview(
     template = active_loa_template(session, submission.journal_id)
     if not template:
         raise BusinessRuleError("No ACTIVE Master LoA template is configured for this journal.")
+    issue_date = printed_date or date.today()
     return _generate_template_loa(
         template,
         submission,
-        document_number="DRAFT PREVIEW — NOT ISSUED",
-        printed_date=printed_date or date.today(),
+        document_number=peek_next_document_number(session, submission.journal, DocumentType.LOA, issue_date),
+        printed_date=issue_date,
         output_stem=f"preview-{submission.id}-{uuid.uuid4().hex}",
         overrides=overrides,
     )
@@ -952,6 +1008,57 @@ def store_private_upload(filename: str, content: bytes) -> str:
     randomized.parent.mkdir(parents=True, exist_ok=True)
     randomized.write_bytes(content)
     return str(randomized)
+
+
+SIGNATURE_MAX_BYTES = 1024 * 1024
+_SIGNATURE_TYPES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff"}
+
+
+SIGNATURE_MAX_PIXELS = 4000
+
+
+def validate_signature_upload(filename: str, content: bytes) -> str:
+    """Check a signature image (PNG/JPG, <= 1 MB, really decodable, <= 4000 px); return its suffix."""
+    suffix = Path(filename).suffix.lower()
+    if suffix not in _SIGNATURE_TYPES:
+        raise BusinessRuleError("Tanda tangan harus berupa file PNG atau JPG.")
+    if not content or len(content) > SIGNATURE_MAX_BYTES:
+        raise BusinessRuleError("Ukuran file tanda tangan maksimal 1 MB.")
+    if not content.startswith(_SIGNATURE_TYPES[suffix]):
+        raise BusinessRuleError("Isi file tidak sesuai dengan ekstensinya.")
+    try:
+        with PILImage.open(io.BytesIO(content)) as image:
+            fmt, size = image.format, image.size
+            image.verify()
+    except Exception as exc:
+        raise BusinessRuleError("File tanda tangan rusak atau bukan gambar yang valid.") from exc
+    if fmt != ("PNG" if suffix == ".png" else "JPEG"):
+        raise BusinessRuleError("Isi file tidak sesuai dengan ekstensinya.")
+    if max(size) > SIGNATURE_MAX_PIXELS:
+        raise BusinessRuleError(f"Dimensi tanda tangan maksimal {SIGNATURE_MAX_PIXELS} piksel.")
+    return suffix
+
+
+def store_signature_upload(filename: str, content: bytes) -> str:
+    """Store the chief editor's signature image and return its reference."""
+    return put_file("signatures", content, validate_signature_upload(filename, content))
+
+
+def save_journal_images(journal, uploads) -> None:
+    """Validate every uploaded journal image first, then store them and set the journal's references."""
+    prepared = []
+    for upload, attribute in uploads:
+        if upload is None:
+            continue
+        content = upload.getvalue()
+        if attribute == "signature_path":
+            validate_signature_upload(upload.name, content)
+        else:
+            validate_payment_upload(upload.name, content)
+        prepared.append((upload.name, content, attribute))
+    for name, content, attribute in prepared:
+        saver = store_signature_upload if attribute == "signature_path" else store_private_upload
+        setattr(journal, attribute, saver(name, content))
 
 
 def store_loa_pdf(pdf_path: Path | None) -> str | None:

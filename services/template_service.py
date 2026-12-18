@@ -13,6 +13,7 @@ from services.docx_templates import (
     TemplateError,
     convert_docx_to_pdf,
     extract_placeholders,
+    signature_placeholder_outside_body,
     temp_docx_file,
     validate_docx_bytes,
     validate_required_fields,
@@ -63,6 +64,8 @@ def upload_loa_template(
     # file, then persist the bytes in private Storage so the template survives reboots.
     with temp_docx_file(content) as path:
         validate_required_fields(path, journal.abbreviation)
+        if signature_placeholder_outside_body(path):
+            raise TemplateError("{{signature}} hanya boleh di badan surat, bukan di header atau footer.")
         mapping = _default_mapping(path)
     key, digest = (storage or get_revision_storage()).put(journal.id, "loa_template", content, ".docx")
     if activate:
@@ -135,7 +138,7 @@ def save_field_mapping(session: Session, template: DocumentTemplate, user: User,
     allowed_sources = {
         "loa_number", "recipient_name", "recipient_affiliation", "ojs_submission_id", "authors",
         "article_title", "volume", "issue", "publication_month", "publication_year", "loa_date",
-        "journal_url", "journal_email", "verification_qr",
+        "journal_url", "journal_email", "verification_qr", "signature",
     }
     invalid = sorted(set(mapping.values()) - allowed_sources)
     if invalid:
