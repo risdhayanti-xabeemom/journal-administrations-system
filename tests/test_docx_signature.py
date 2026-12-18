@@ -175,3 +175,17 @@ def test_signature_placeholder_in_footer_is_detected(tmp_path):
 def _save(doc, path: Path) -> Path:
     doc.save(path)
     return path
+
+
+def test_add_draft_header_puts_label_in_every_header(tmp_path):
+    from docx import Document
+    from services.docx_templates import add_draft_header
+
+    path = tmp_path / "draft.docx"
+    document = Document()
+    document.add_paragraph("Isi surat")
+    document.save(path)
+    add_draft_header(path, "DRAFT PREVIEW — BUKAN LoA RESMI")
+    section = Document(str(path)).sections[0]
+    assert "DRAFT PREVIEW" in "".join(p.text for p in section.header.paragraphs)
+    assert "DRAFT PREVIEW" in "".join(p.text for p in section.first_page_header.paragraphs)

@@ -626,6 +626,7 @@ def generate_from_template(
     qr_placement: str = "bottom-right",
     qr_label: str = "Scan to Verify LoA",
     signature_image: bytes | None = None,
+    draft_label: str | None = None,
 ) -> GeneratedLoA:
     replacements = {
         f"{{{{{key}}}}}": value
@@ -646,6 +647,8 @@ def generate_from_template(
             placement=qr_placement,
             label=qr_label,
         )
+    if draft_label:
+        add_draft_header(output_docx, draft_label)
     remaining = extract_placeholders(output_docx)
     unresolved = sorted(item for item in remaining if item not in {"{{verification_qr}}"})
     if unresolved:
@@ -659,6 +662,23 @@ def generate_from_template(
             docx_path=output_docx,
         ) from exc
     return GeneratedLoA(Path(output_docx), pdf_path, page_count, sha256_file(output_docx))
+
+
+def add_draft_header(docx_path: str | Path, label: str) -> None:
+    """Print a red draft label in the header of every section so a downloaded preview is never mistaken for an issued LoA."""
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+
+    document = Document(str(docx_path))
+    for section in document.sections:
+        headers = [section.header, section.first_page_header, section.even_page_header]
+        for header in headers:
+            header.is_linked_to_previous = False
+            run = header.add_paragraph().add_run(label)
+            run.bold = True
+            run.font.size = Pt(9)
+            run.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
+    document.save(str(docx_path))
 
 
 def escaped_filename(value: str) -> str:

@@ -555,7 +555,8 @@ def _loa_context(
     return context
 
 
-SIGNATURE_REQUIRED_MESSAGE = "Unggah tanda tangan chief editor di Settings sebelum menerbitkan LoA."
+DRAFT_PREVIEW_LABEL = "DRAFT PREVIEW — BUKAN LoA RESMI"
+SIGNATURE_REQUIRED_MESSAGE = "Unggah tanda tangan chief editor di menu Journals sebelum menerbitkan LoA."
 
 
 def signature_status(session: Session, journal: Journal) -> tuple[bool, bool]:
@@ -611,6 +612,7 @@ def _generate_template_loa(
             qr_placement=submission.journal.loa_qr_placement,
             qr_label="Scan to Verify LoA",
             signature_image=signature_image,
+            draft_label=DRAFT_PREVIEW_LABEL if verification_token is None else None,
         )
 
 

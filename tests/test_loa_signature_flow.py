@@ -20,7 +20,7 @@ from services import file_storage
 from services.template_service import upload_loa_template
 from test_core import records, session  # noqa: F401  (shared fixtures)
 
-REFUSAL = "Unggah tanda tangan chief editor di Settings sebelum menerbitkan LoA."
+REFUSAL = "Unggah tanda tangan chief editor di menu Journals sebelum menerbitkan LoA."
 
 
 def _png(path: Path) -> Path:
