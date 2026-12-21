@@ -829,7 +829,6 @@ def loa_page(session, journal: Journal, user: User) -> None:
                 downloads[0].download_button("Download preview DOCX", preview_docx.read_bytes(), file_name=f"DRAFT-{journal.abbreviation}-LoA.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             if preview_pdf and preview_pdf.is_file():
                 downloads[1].download_button("Download preview PDF", preview_pdf.read_bytes(), file_name=f"DRAFT-{journal.abbreviation}-LoA.pdf", mime="application/pdf")
-                show_pdf(preview_pdf)
             overflow_allowed = False
             if preview_state.get("page_count", 0) > 1:
                 overflow_allowed = st.checkbox("I reviewed every preview page and explicitly approve multi-page issuance.")
@@ -856,6 +855,8 @@ def loa_page(session, journal: Journal, user: User) -> None:
                 except Exception as exc:
                     session.rollback()
                     notice_error(exc)
+            if preview_pdf and preview_pdf.is_file():
+                show_pdf(preview_pdf)
     else:
         st.info("No ACCEPTED submissions are available.")
     documents = list(session.scalars(select(LoADocument).where(LoADocument.journal_id == journal.id).order_by(LoADocument.created_at.desc())))
