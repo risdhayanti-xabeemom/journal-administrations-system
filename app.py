@@ -53,6 +53,8 @@ from services.core import (
     cancel_invoice,
     export_workbook,
     find_invoice_by_author_token,
+    generate_invoice_pdf,
+    generate_receipt_pdf,
     global_submission_search,
     hash_password,
     issue_invoice,
@@ -278,12 +280,37 @@ def notice_error(exc: Exception) -> None:
 
 
 def show_pdf(path: str | Path, *, height: int = 900) -> None:
-    data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+    pdf_bytes = Path(path).read_bytes()
+    if hasattr(st, "pdf"):
+        try:
+            st.pdf(pdf_bytes, height=height)
+            return
+        except Exception:
+            pass  # st.pdf needs the optional streamlit[pdf] extra; fall back to the embedded viewer.
+    data = base64.b64encode(pdf_bytes).decode("ascii")
     components.html(
         f'<embed src="data:application/pdf;base64,{data}" type="application/pdf" width="100%" height="{height}px" />',
         height=height + 20,
         scrolling=True,
     )
+
+
+def ensure_document_pdf(session, document, generator) -> str | None:
+    """Return a readable PDF path for an invoice/receipt, regenerating it when the file is gone.
+
+    PDFs live on the app server's local disk, which is wiped on redeploy/restart, so the stored path can
+    point at a file that no longer exists.
+    """
+    if document.pdf_path and Path(document.pdf_path).is_file():
+        return document.pdf_path
+    try:
+        document.pdf_path = generator(document)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        notice_error(exc)
+        return None
+    return document.pdf_path if document.pdf_path and Path(document.pdf_path).is_file() else None
 
 
 def route_token(kind: str) -> str | None:
@@ -1268,18 +1295,20 @@ def payment_verification_page(session, journal: Journal, user: User) -> None:
         if invoice_col.button(
             "Open Invoice",
             use_container_width=True,
-            disabled=not (action_payment.invoice.pdf_path and Path(action_payment.invoice.pdf_path).is_file()),
             key="open-verified-invoice",
         ):
-            st.session_state.payment_invoice_preview = str(action_payment.invoice.id)
+            if ensure_document_pdf(session, action_payment.invoice, generate_invoice_pdf):
+                st.session_state.payment_invoice_preview = str(action_payment.invoice.id)
+                st.session_state.pop("payment_receipt_preview", None)
         if action_receipt:
             if receipt_col.button(
                 "Open Receipt",
                 use_container_width=True,
-                disabled=not (action_receipt.pdf_path and Path(action_receipt.pdf_path).is_file()),
                 key="open-verified-receipt",
             ):
-                st.session_state.payment_receipt_preview = str(action_receipt.id)
+                if ensure_document_pdf(session, action_receipt, generate_receipt_pdf):
+                    st.session_state.payment_receipt_preview = str(action_receipt.id)
+                    st.session_state.pop("payment_invoice_preview", None)
         elif receipt_col.button("Generate Receipt", type="primary", use_container_width=True, key="generate-verified-receipt"):
             try:
                 receipt = issue_receipt(session, action_payment, user)
