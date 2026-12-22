@@ -67,6 +67,7 @@ from services.core import (
     record_manual_payment,
     reject_payment,
     revoke_loa,
+    upload_loa_revision,
     submit_payment,
     store_private_upload,
     save_journal_images,
@@ -874,6 +875,28 @@ def loa_page(session, journal: Journal, user: User) -> None:
                 cols[4].download_button("PDF", loa_pdf, file_name=f"{document.document_number.replace('/', '-')}.pdf", mime="application/pdf", key=f"loa-dl-{document.id}")
             if document.reissue_reason:
                 st.caption(f"Reissue reason: {document.reissue_reason}")
+            if document.status == LoAStatus.VALID:
+                with st.expander("Unggah revisi LoA (mis. nama penulis dilengkapi)"):
+                    st.caption("Nomor surat dan QR verifikasi tetap sama. Unduh DOCX, perbaiki di Word, ekspor ke PDF, lalu unggah di sini. File lama tetap tercatat di audit log.")
+                    revised_pdf = st.file_uploader("PDF revisi (wajib)", type=["pdf"], key=f"loa-rev-pdf-{document.id}")
+                    revised_docx = st.file_uploader("DOCX revisi (opsional)", type=["docx"], key=f"loa-rev-docx-{document.id}")
+                    revision_reason = st.text_input("Alasan revisi", key=f"loa-rev-reason-{document.id}")
+                    if st.button("Simpan revisi", key=f"loa-rev-save-{document.id}", disabled=revised_pdf is None):
+                        try:
+                            upload_loa_revision(
+                                session,
+                                document,
+                                user,
+                                pdf=(revised_pdf.name, revised_pdf.getvalue()),
+                                docx=(revised_docx.name, revised_docx.getvalue()) if revised_docx else None,
+                                reason=revision_reason,
+                            )
+                            session.commit()
+                            st.success("Revisi LoA tersimpan.")
+                            st.rerun()
+                        except Exception as exc:
+                            session.rollback()
+                            notice_error(exc)
             if document.status == LoAStatus.VALID and st.button("Revoke", key=f"loa-revoke-{document.id}"):
                 try:
                     revoke_loa(session, document, user)
