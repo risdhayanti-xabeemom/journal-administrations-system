@@ -315,7 +315,3 @@ Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/them
   Template ELKOLIND saat ini sudah memiliki tanda tangan dan stempel tertanam; hapus dulu gambar itu dari
   template bila ingin memakai tanda tangan terpisah.
 - Jangan pernah meng-commit gambar tanda tangan asli ke repo.
-
-## Revisi LoA (nama penulis dilengkapi)
-
-Di halaman Letters of Acceptance, LoA berstatus VALID punya bagian "Unggah revisi LoA". Admin mengunggah PDF hasil koreksi (DOCX opsional) beserta alasan. Nomor surat dan QR verifikasi tidak berubah; hash dokumen diperbarui dan file lama tercatat di audit log (`LOA_REVISION_UPLOADED`). Author yang mengunduh LoA akan mendapat file revisi.
