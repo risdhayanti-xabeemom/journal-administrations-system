@@ -68,6 +68,7 @@ from services.docx_templates import (
     generate_from_template,
     indonesian_date,
     sha256_file,
+    validate_docx_bytes,
     temp_docx_file,
 )
 from services.file_storage import StoredFileError, put_file, read_file
@@ -1068,6 +1069,62 @@ def store_loa_pdf(pdf_path: Path | None) -> str | None:
     if settings.file_storage_backend == "supabase":
         return put_file("loa", Path(pdf_path).read_bytes(), ".pdf")
     return str(pdf_path)
+
+
+def upload_loa_revision(
+    session: Session,
+    loa: LoADocument,
+    user: User,
+    *,
+    pdf: tuple[str, bytes],
+    docx: tuple[str, bytes] | None,
+    reason: str,
+) -> LoADocument:
+    """Replace the files of a VALID LoA with a manually corrected revision.
+
+    Number, verification token and QR stay the same; the previous file hash is kept in the audit log.
+    """
+    assert_journal_access(user, loa.journal_id, {Role.SUPER_ADMIN, Role.JOURNAL_ADMIN}, session)
+    if loa.status != LoAStatus.VALID:
+        raise BusinessRuleError("Only a valid LoA can be revised.")
+    reason = (reason or "").strip()
+    if not reason:
+        raise BusinessRuleError("Alasan revisi wajib diisi.")
+    pdf_name, pdf_bytes = pdf
+    if Path(pdf_name).suffix.lower() != ".pdf":
+        raise BusinessRuleError("Revisi LoA harus berupa file PDF.")
+    validate_payment_upload(pdf_name, pdf_bytes)
+    if docx is not None:
+        docx_name, docx_bytes = docx
+        if Path(docx_name).suffix.lower() != ".docx":
+            raise BusinessRuleError("File Word harus berekstensi .docx.")
+        if not docx_bytes or len(docx_bytes) > settings.max_upload_bytes:
+            raise BusinessRuleError(f"Upload must be between 1 byte and {settings.max_upload_bytes} bytes.")
+        try:
+            validate_docx_bytes(docx_bytes)
+        except TemplateError as exc:
+            raise BusinessRuleError(str(exc)) from exc
+    previous = {"document_hash": loa.document_hash, "pdf_path": loa.pdf_path, "docx_path": loa.docx_path}
+    new_pdf_ref = put_file("loa", pdf_bytes, ".pdf")
+    new_docx_path = loa.docx_path
+    if docx is not None:
+        target = settings.document_dir / f"loa-{loa.id}-rev-{uuid.uuid4().hex[:8]}.docx"
+        target.write_bytes(docx_bytes)
+        new_docx_path = str(target)
+    loa.pdf_path = new_pdf_ref
+    loa.docx_path = new_docx_path
+    loa.document_hash = hashlib.sha256(pdf_bytes).hexdigest()
+    log_audit(
+        session,
+        action="LOA_REVISION_UPLOADED",
+        object_type="loa",
+        object_id=loa.id,
+        user_id=user.id,
+        journal_id=loa.journal_id,
+        previous=previous,
+        new={"document_hash": loa.document_hash, "pdf_path": new_pdf_ref, "docx_path": new_docx_path, "reason": reason},
+    )
+    return loa
 
 
 def submit_payment(
