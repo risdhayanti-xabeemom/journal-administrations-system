@@ -34,6 +34,14 @@ from .enums import (
 )
 
 
+# Streamlit re-executes changed/purged modules inside the same process while
+# models.base (and its Base/MetaData) may stay cached. Re-declaring the tables
+# on the stale MetaData raises "Table ... is already defined", so start clean.
+if Base.metadata.tables:
+    Base.registry.dispose()
+    Base.metadata.clear()
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
