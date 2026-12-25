@@ -14,6 +14,11 @@ from sqlalchemy.orm import Session
 
 from models import ArticleRevisionJob, Journal, Role, Submission, User
 from services.article_metadata import elkolind_master_warnings, short_title_4w
+from services.article_pages import (
+    MAX_PAGE, assign_article_pages, count_pages, default_volume_issue, has_page_number_field, last_article,
+    latest_manuscript, ledger_rows, ledger_xlsx, normalize_volume, page_ledger, page_warnings,
+    printed_volume_issue, saved_pages, suggested_start,
+)
 from services.article_formatting import compliance_score
 from services.article_revision_service import (
     accept_all_low_risk_review_findings, approve_article_fixes, article_revision_history,
@@ -222,6 +227,84 @@ def _render_fast_result(session: Session, journal: Journal, user: User,
     with st.expander("Show Details", expanded=False):
         st.caption("Formatting findings are collapsed by default so editors can focus on exceptions.")
         st.dataframe(pd.DataFrame(_finding_rows(findings)), use_container_width=True, hide_index=True)
+
+
+def _detected_page_count(content: bytes, sha256: str) -> int | None:
+    """Convert once per file and browser session; None when no converter can read the manuscript."""
+    cache = st.session_state.setdefault("article_page_counts", {})
+    if sha256 not in cache:
+        with st.spinner("Menghitung jumlah halaman…"):
+            try:
+                cache[sha256] = count_pages(content)
+            except Exception:
+                cache[sha256] = None
+    return cache[sha256]
+
+
+def _render_page_numbers(session: Session, journal: Journal, user: User, job: ArticleRevisionJob) -> None:
+    manuscript = latest_manuscript(job)
+    if manuscript is None or job.status not in {"FORMATTED", "COMPLETED"}:
+        return
+    st.write("### Nomor halaman")
+    if message := st.session_state.pop(f"article-pages-saved-{job.id}", None):
+        st.success(message)
+    try:
+        _, content = authorized_article_artifact_bytes(session, journal, user, manuscript.id)
+    except Exception as exc:
+        st.error(str(exc))
+        return
+    ledger, saved = page_ledger(session, journal, user), saved_pages(job)
+    printed_volume, printed_issue = printed_volume_issue(job, journal)
+    default_volume, default_issue = default_volume_issue(job, journal)
+    detected = saved.count if saved else _detected_page_count(content, manuscript.sha256)
+    c1, c2, c3, c4, c5 = st.columns(5)
+    volume = c1.text_input("Volume", value=default_volume, disabled=bool(printed_volume), key=f"article-pages-volume-{job.id}")
+    issue = c2.text_input("Nomor", value=default_issue, disabled=bool(printed_issue), key=f"article-pages-issue-{job.id}")
+    count = c3.number_input("Jumlah halaman", min_value=1, max_value=MAX_PAGE, value=detected or 1, step=1,
+        key=f"article-pages-count-{job.id}")
+    # The volume is part of the key, so changing it proposes the right start page again.
+    start = c4.number_input("Halaman awal", min_value=1, max_value=MAX_PAGE,
+        value=min(suggested_start(ledger, job, volume), MAX_PAGE), step=1,
+        key=f"article-pages-start-{job.id}-{normalize_volume(volume)}")
+    c5.metric("Halaman akhir", start + count - 1)
+    if detected is None:
+        st.warning("Jumlah halaman tidak bisa dihitung otomatis. Isi sesuai jumlah halaman di Word.")
+    else:
+        st.caption("Jumlah halaman bisa sedikit berbeda dari Word. Cocokkan dulu, lalu ubah bila perlu.")
+    if volume.strip():
+        if previous := last_article(ledger, job, volume):
+            st.caption(f"Artikel terakhir di Vol {previous.volume}: {previous.label}, hal. {previous.start}–{previous.end}")
+        elif not saved:
+            st.info(f"Belum ada artikel Vol {normalize_volume(volume)} di app, jadi halaman mulai dari 1. "
+                    "Kalau volume ini sudah berjalan di spreadsheet, isi halaman awal lanjutannya.")
+        for warning in page_warnings(ledger, job, volume, start, count):
+            st.warning(warning)
+    if not has_page_number_field(content):
+        st.warning("Header/footer artikel ini tidak punya nomor halaman otomatis dari Word, jadi nomornya tidak akan tercetak.")
+    if st.button("Simpan & buat ulang DOCX", type="primary", disabled=not volume.strip(), key=f"article-pages-save-{job.id}"):
+        try:
+            artifact = assign_article_pages(session, journal, user, job.id, volume=volume, issue=issue,
+                start=start, count=count)
+            st.session_state[f"article-pages-saved-{job.id}"] = (
+                f"Halaman {start}–{start + count - 1} tersimpan. Unduh DOCX v{artifact.version} di bawah.")
+            st.rerun()
+        except Exception as exc:
+            session.rollback()
+            st.error(str(exc))
+
+
+def _render_page_ledger(session: Session, journal: Journal, user: User) -> None:
+    ledger = page_ledger(session, journal, user)
+    if not ledger:
+        return
+    with st.expander("Daftar halaman per volume"):
+        volumes = sorted({item.volume for item in ledger}, key=lambda item: (item.isdigit(), int(item) if item.isdigit() else 0, item),
+                         reverse=True)
+        volume = st.selectbox("Volume", volumes, key=f"article-pages-ledger-{journal.id}")
+        st.dataframe(pd.DataFrame(ledger_rows([item for item in ledger if item.volume == volume])),
+                     use_container_width=True, hide_index=True)
+        st.download_button("Unduh Excel (semua volume)", ledger_xlsx(ledger),
+            file_name=f"Halaman_{journal.abbreviation}.xlsx", mime=XLSX_MIME, key=f"article-pages-xlsx-{journal.id}")
 
 
 def quick_template_revision_page(session: Session, journal: Journal, user: User) -> None:
@@ -468,6 +551,8 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
         st.success("Integrity checks passed.") if integrity["passed"] else st.error("Integrity check failed; finalization is blocked.")
         with st.expander("Numerical, figure, table, equation, reference and package integrity"):
             st.json(integrity)
+    _render_page_numbers(session, journal, user, job)
+    _render_page_ledger(session, journal, user)
     for artifact in sorted(job.artifacts, key=lambda item: (item.version, item.kind), reverse=True):
         try:
             filename, content = authorized_article_artifact_bytes(session, journal, user, artifact.id)
