@@ -172,6 +172,35 @@ def _finding_rows(findings) -> list[dict[str, str]]:
         for item in findings]
 
 
+HEADER_DATA_TITLE = "Data terbitan untuk header"
+
+
+def _render_header_data(session: Session, journal: Journal, user: User, job: ArticleRevisionJob) -> None:
+    """Values printed in the journal's own header, for journals without ELKOLIND's dedicated form."""
+    values = json.loads(job.metadata_json or "{}")
+    authors = values.get("authors") or (", ".join(item.name for item in job.submission.authors) if job.submission else "")
+    with st.expander(HEADER_DATA_TITLE, expanded=not values.get("volume")):
+        st.caption("Dicetak di header artikel sesuai template jurnal.")
+        with st.form(f"article-header-data-{job.id}"):
+            revised = {key: st.text_input(label, value=value or "", key=f"article-header-{job.id}-{key}")
+                       for key, label, value in (
+                           ("volume", "Volume terbitan", values.get("volume") or journal.default_volume),
+                           ("issue", "Nomor terbitan", values.get("issue") or journal.default_issue),
+                           ("publication_month", "Bulan terbit (opsional)", values.get("publication_month")),
+                           ("publication_year", "Tahun terbit", values.get("publication_year")),
+                           ("authors", "Penulis di header (tanpa angka)", authors))}
+            saved = st.form_submit_button("Simpan data terbitan")
+        if saved:
+            try:
+                update_article_job_metadata(session, journal, user, job.id,
+                    metadata={**values, **revised}, article_title=job.article_title)
+                st.session_state.pop(_generate_error_key(job), None)
+                st.rerun()
+            except Exception as exc:
+                session.rollback()
+                st.error(str(exc))
+
+
 def _generate_error_key(job: ArticleRevisionJob) -> str:
     return f"article-generate-error-{job.id}"
 
@@ -188,8 +217,10 @@ def _generate_and_rerun(session: Session, journal: Journal, user: User, job: Art
     except Exception as exc:
         session.rollback()
         message = str(exc)
-        if isinstance(exc, ArticleMetadataError) and journal.abbreviation.upper() == "ELKOLIND":
-            message += " Lengkapi di bagian \"Review or correct ELKOLIND metadata\", simpan, lalu generate lagi."
+        if isinstance(exc, ArticleMetadataError):
+            section = ("Review or correct ELKOLIND metadata" if journal.abbreviation.upper() == "ELKOLIND"
+                       else HEADER_DATA_TITLE)
+            message += f" Lengkapi di bagian \"{section}\", simpan, lalu generate lagi."
         st.session_state[key] = message
     st.rerun()
 
@@ -461,6 +492,8 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
                 except Exception as exc:
                     session.rollback()
                     st.error(str(exc))
+    elif editable:
+        _render_header_data(session, journal, user, job)
     if job.mode != "TEMPLATE_ONLY":
         st.warning("This formatting workflow applies only deterministic template fixes. Language/reviewer text edits remain in the separate Reviewer Revision workflow and require editor approval; no wording is silently changed here.")
     if editable and fast_mode:

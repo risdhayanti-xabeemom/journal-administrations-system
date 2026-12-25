@@ -10,10 +10,14 @@ from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.oxml import OxmlElement
 
+from services.article_metadata import ArticleMetadataError
+from services.article_pages import printed_volume_issue
 from services.article_revision_service import (
     auto_format_and_generate, authorized_article_artifact_bytes, create_article_revision_job,
+    update_article_job_metadata,
 )
 from services.article_template_service import upload_article_template
+from services.revision_analysis import analyze_manuscript
 from test_article_revision import _manuscript_with_abstract_keywords, _template, case  # noqa: F401
 from test_revision import _save
 
@@ -87,3 +91,63 @@ def test_master_without_header_footer_keeps_the_authors(generate):
     document, details = generate(_master(header=False), _manuscript())
     assert details["applied"] is False
     assert document.sections[0].header.paragraphs[0].text == "HEADER PENULIS"
+
+
+def _placeholder_master() -> bytes:
+    """Same header structure as the JASENS master: sample authors with superscripts, then volume placeholders."""
+    document = Document(io.BytesIO(_master()))
+    header = document.sections[0].header
+    names = header.paragraphs[0]
+    names.text = "Penulis"
+    names.add_run("1").font.superscript = True
+    names.add_run(", Penulis")
+    names.add_run("2 ").font.superscript = True
+    header.add_paragraph("JASENS Vol. {{volume}} No. {{issue}} ({{publication_year}}) xx – xx")
+    return _save(document)
+
+
+@pytest.fixture()
+def placeholder_job(case):  # noqa: F811
+    session, store, _elkolind, journal, _editor, user, _finance, _submission = case
+    upload_article_template(session, journal, user, filename="t.docx", content=_placeholder_master(),
+        rules={"header_footer_mode": "MASTER"}, storage=store)
+    job = create_article_revision_job(session, journal, user, submission=None, title="Artikel", submission_identifier="1",
+        mode="TEMPLATE_ONLY", filename="a.docx", content=_manuscript(), storage=store)
+
+    def run(**metadata: str):
+        update_article_job_metadata(session, journal, user, job.id, metadata=metadata, article_title="Artikel")
+        artifact = auto_format_and_generate(session, journal, user, job.id, storage=store)[0]
+        _, content = authorized_article_artifact_bytes(session, journal, user, artifact.id, storage=store)
+        return Document(io.BytesIO(content)), printed_volume_issue(job, journal)
+
+    return run
+
+
+def test_journal_header_prints_volume_and_real_authors(placeholder_job):
+    document, printed = placeholder_job(volume="5", issue="2", publication_year="2026", authors="Ani Sari, Budi Santoso")
+    lines = [item.text for item in document.sections[0].header.paragraphs]
+    assert lines[0].strip() == "Ani Sari, Budi Santoso"
+    assert not any(run.font.superscript and run.text.strip() for run in document.sections[0].header.paragraphs[0].runs)
+    assert "JASENS Vol. 5 No. 2 (2026) xx – xx" in lines
+    assert printed == ("5", "2")
+
+
+@pytest.mark.parametrize("metadata, message", [
+    ({}, "volume"),
+    ({"volume": "5", "issue": "2", "publication_year": "26", "authors": "Ani"}, "four digits"),
+    ({"volume": "5", "issue": "2", "publication_year": "2026"}, "Penulis1"),
+])
+def test_incomplete_header_data_is_never_printed(placeholder_job, metadata, message):
+    with pytest.raises(ArticleMetadataError, match=message):
+        placeholder_job(**metadata)
+
+
+def test_whole_paragraph_in_a_heading_style_is_text_not_a_heading():
+    manuscript = Document()
+    manuscript.add_paragraph("Abstrak", style="Heading 1")
+    text = ("Kualitas udara yang buruk di dalam ruangan dapat mengganggu kesehatan. " * 8).strip()
+    manuscript.add_paragraph(text, style="Heading 1")
+    manuscript.add_paragraph("Pendahuluan", style="Heading 1")
+    structure = analyze_manuscript(_save(manuscript))
+    assert [item.kind for item in structure.paragraphs] == ["ABSTRACT_HEADING", "PARAGRAPH", "SECTION_HEADING"]
+    assert structure.abstract == text

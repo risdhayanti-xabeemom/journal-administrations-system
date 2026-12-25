@@ -300,6 +300,32 @@ def _append_page_field(root: etree._Element) -> None:
             element.set(W_TAG + "fldCharType", kind)
 
 
+SAMPLE_AUTHORS_RE = re.compile(r"\s*Penulis\s*1\s*,\s*Penulis\s*2\b.*", re.I)
+
+
+def _replace_sample_authors(root: etree._Element, authors: str) -> int:
+    """Swap a master's sample line "Penulis1, Penulis2" for the real author names."""
+    count = 0
+    for paragraph in root.xpath(".//w:p", namespaces=NS):
+        nodes = [node for node in paragraph.xpath(".//w:t", namespaces=NS) if node.text]
+        text = "".join(node.text for node in nodes)
+        if not SAMPLE_AUTHORS_RE.fullmatch(text):
+            continue
+        if not authors:
+            raise ArticleMetadataError('Header template masih berisi contoh "Penulis1, Penulis2". Isi nama penulis artikel ini.')
+        _splice_text_nodes(nodes, 0, len(text), authors)
+        count += 1
+    return count
+
+
+def _check_journal_metadata(values: dict[str, str]) -> None:
+    for key in ("volume", "issue"):
+        if values.get(key) and not re.fullmatch(r"[A-Za-z0-9-]{1,16}", values[key]):
+            raise ArticleMetadataError(f"Invalid {key}.")
+    if values.get("publication_year") and not re.fullmatch(r"\d{4}", values["publication_year"]):
+        raise ArticleMetadataError("Publication year must have four digits.")
+
+
 def elkolind_master_warnings(content: bytes) -> list[str]:
     """Read-only conversion checklist; the uploaded official DOCX is never edited."""
     warnings: list[str] = []
@@ -381,6 +407,8 @@ def graft_article_master_header_footer(
             raise ArticleMetadataError(
                 "Active ELKOLIND Article Master failed validation: " + "; ".join(warnings)
             )
+    else:
+        _check_journal_metadata(values)
     with ZipFile(io.BytesIO(manuscript)) as source, ZipFile(io.BytesIO(master)) as template:
         original_files = {name: source.read(name) for name in source.namelist()}
         master_files = {name: template.read(name) for name in template.namelist()}
@@ -533,6 +561,8 @@ def graft_article_master_header_footer(
         for (kind, _variant), part in references.items():
             root = _xml(additions[part])
             replacement_count += _replace_tokens(root, values)
+            if kind == "header" and not elkolind:
+                replacement_count += _replace_sample_authors(root, values.get("authors", ""))
             if kind == "header" and values.get("doi_full"):
                 _link_doi(root, part, all_parts, values["doi_full"])
             additions[part] = _bytes(root)

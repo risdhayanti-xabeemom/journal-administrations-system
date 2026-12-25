@@ -134,8 +134,9 @@ def saved_pages(job: ArticleRevisionJob) -> PageEntry | None:
 
 
 def printed_volume_issue(job: ArticleRevisionJob, journal: Journal) -> tuple[str, str]:
-    """Volume/issue already printed in an ELKOLIND manuscript; these must match the page list."""
-    if journal.abbreviation.upper() != "ELKOLIND":
+    """Volume/issue already printed in the generated header; these must match the page list."""
+    details = json.loads(job.integrity_json or "{}").get("master_header_footer") or {}
+    if journal.abbreviation.upper() != "ELKOLIND" and not details.get("metadata_replacements"):
         return "", ""
     values = _metadata(job)
     return normalize_volume(values.get("volume")), str(values.get("issue") or "").strip()
@@ -211,7 +212,7 @@ def assign_article_pages(session: Session, journal: Journal, user: User, job_id:
         raise ArticleRevisionRuleError("Nomor terbitan hanya boleh huruf, angka, atau tanda hubung.")
     for printed, chosen in zip(printed_volume_issue(job, journal), (volume, issue)):
         if printed and printed != chosen:
-            raise ArticleRevisionRuleError("Volume dan nomor harus sama dengan yang tercetak di artikel ELKOLIND.")
+            raise ArticleRevisionRuleError(f"Volume dan nomor harus sama dengan yang tercetak di artikel {journal.abbreviation}.")
     start, count = int(start), int(count)
     if start < 1 or count < 1 or start + count - 1 > MAX_PAGE:
         raise ArticleRevisionRuleError("Halaman awal dan jumlah halaman minimal 1.")

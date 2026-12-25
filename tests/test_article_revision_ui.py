@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
+from docx import Document
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from streamlit.testing.v1 import AppTest
@@ -11,7 +13,7 @@ from streamlit.testing.v1 import AppTest
 from models import ArticleRevisionJob
 from services.revision_storage import LocalRevisionStorage
 from test_article_revision import _elkolind_template, _manuscript_with_abstract_keywords, _template
-from test_revision import _manuscript
+from test_revision import _manuscript, _save
 
 
 def _article_app(folder: str, abbreviation: str = "UIARTICLE") -> None:
@@ -148,7 +150,8 @@ def test_streamlit_fast_auto_format_is_default_one_click_workflow(tmp_path: Path
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-def _start_job(tmp_path: Path, monkeypatch, *, abbreviation: str, template: bytes, manuscript: bytes) -> AppTest:
+def _start_job(tmp_path: Path, monkeypatch, *, abbreviation: str, template: bytes, manuscript: bytes,
+               rules: str | None = None) -> AppTest:
     import article_revision_page
     import services.article_pages as article_pages
     import services.article_revision_service as revision_service
@@ -160,6 +163,8 @@ def _start_job(tmp_path: Path, monkeypatch, *, abbreviation: str, template: byte
     monkeypatch.setattr(article_revision_page, "count_pages", lambda content: 10)
     app = AppTest.from_function(_article_app, args=(str(tmp_path), abbreviation), default_timeout=20).run()
     app.file_uploader[0].set_value(("article-master.docx", template, DOCX_MIME))
+    if rules:
+        app.text_area[0].set_value(rules)
     _click(app, "Upload and activate Article Template")
     app.text_input[0].set_value("Controlled Revision of a Novel Method")
     app.text_input[1].set_value("11397")
@@ -207,3 +212,23 @@ def test_generation_error_stays_visible_after_accept(tmp_path: Path, monkeypatch
     assert not shown()
     _click(app, "Auto Format & Generate")
     assert _downloads(app) == ["Download Formatted Manuscript · v1"]
+
+
+def test_jasens_header_data_can_be_filled_after_the_error(tmp_path: Path, monkeypatch):
+    document = Document(io.BytesIO(_template()))
+    header = document.sections[0].header
+    header.is_linked_to_previous = False
+    header.paragraphs[0].text = "Penulis1, Penulis2"
+    header.add_paragraph("Vol. {{volume}} No. {{issue}} ({{publication_year}})")
+    app = _start_job(tmp_path, monkeypatch, abbreviation="JASENS", template=_save(document),
+                     manuscript=_manuscript_with_abstract_keywords(), rules='{"header_footer_mode": "MASTER"}')
+    _click(app, "Auto Format & Generate")
+    assert any("Data terbitan untuk header" in item.value for item in app.error)
+    for label, value in (("Volume terbitan", "5"), ("Nomor terbitan", "1"), ("Tahun terbit", "2026"),
+                         ("Penulis di header (tanpa angka)", "Ani Sari")):
+        next(item for item in app.text_input if item.label == label).set_value(value)
+    _click(app, "Simpan data terbitan")
+    assert not app.error
+    _click(app, "Auto Format & Generate")
+    assert _downloads(app) == ["Download Formatted Manuscript · v1"]
+    assert next(item for item in app.text_input if item.label == "Volume").disabled
