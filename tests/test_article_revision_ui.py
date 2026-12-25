@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 from models import ArticleRevisionJob
 from services.revision_storage import LocalRevisionStorage
-from test_article_revision import _elkolind_template, _template
+from test_article_revision import _elkolind_template, _manuscript_with_abstract_keywords, _template
 from test_revision import _manuscript
 
 
@@ -143,3 +143,67 @@ def test_streamlit_fast_auto_format_is_default_one_click_workflow(tmp_path: Path
         job = session.scalar(select(ArticleRevisionJob))
         assert job is not None and job.status == "FORMATTED" and len(job.artifacts) == 2
     engine.dispose()
+
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _start_job(tmp_path: Path, monkeypatch, *, abbreviation: str, template: bytes, manuscript: bytes) -> AppTest:
+    import article_revision_page
+    import services.article_pages as article_pages
+    import services.article_revision_service as revision_service
+    import services.article_template_service as template_service
+
+    storage = LocalRevisionStorage(tmp_path / "private")
+    for module in (revision_service, template_service, article_pages):
+        monkeypatch.setattr(module, "get_revision_storage", lambda: storage)
+    monkeypatch.setattr(article_revision_page, "count_pages", lambda content: 10)
+    app = AppTest.from_function(_article_app, args=(str(tmp_path), abbreviation), default_timeout=20).run()
+    app.file_uploader[0].set_value(("article-master.docx", template, DOCX_MIME))
+    _click(app, "Upload and activate Article Template")
+    app.text_input[0].set_value("Controlled Revision of a Novel Method")
+    app.text_input[1].set_value("11397")
+    app.file_uploader[1].set_value(("author.docx", manuscript, DOCX_MIME))
+    _click(app, "Create formatting job")
+    return app
+
+
+def _click(app: AppTest, label: str) -> None:
+    next(button for button in app.button if button.label == label).click().run()
+    assert not app.exception
+
+
+def _downloads(app: AppTest) -> list[str]:
+    return [item.proto.label for item in app.get("download_button") if "Manuscript" in item.proto.label]
+
+
+def test_accepting_suggestions_also_generates_the_download(tmp_path: Path, monkeypatch):
+    app = _start_job(tmp_path, monkeypatch, abbreviation="JASENS", template=_template(),
+                     manuscript=_manuscript_with_abstract_keywords())
+    _click(app, "Analyze Only")
+    assert not _downloads(app)
+    assert any("DOCX belum dibuat" in item.value for item in app.info)
+    _click(app, "Accept Suggestions & Generate")
+    assert _downloads(app) == ["Download Formatted Manuscript · v1"]
+    assert not any("DOCX belum dibuat" in item.value for item in app.info)
+
+
+def test_generation_error_stays_visible_after_accept(tmp_path: Path, monkeypatch):
+    app = _start_job(tmp_path, monkeypatch, abbreviation="ELKOLIND", template=_elkolind_template(),
+                     manuscript=_manuscript_with_abstract_keywords())
+
+    def shown() -> bool:
+        return any("Provide article metadata" in item.value and "Review or correct ELKOLIND metadata" in item.value
+                   for item in app.error)
+
+    _click(app, "Auto Format & Generate")
+    assert shown() and not _downloads(app)
+    _click(app, "Accept Suggestions & Generate")
+    assert shown() and not _downloads(app)
+    for label, value in (("Volume", "13"), ("Issue", "3"), ("Publication month", "September"),
+                         ("Publication year", "2026"), ("DOI suffix (fallback)", "11397"), ("First author", "A. Author")):
+        [item for item in app.text_input if item.label == label][-1].set_value(value)
+    _click(app, "Save metadata and rerun audit")
+    assert not shown()
+    _click(app, "Auto Format & Generate")
+    assert _downloads(app) == ["Download Formatted Manuscript · v1"]
