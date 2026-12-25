@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models import ArticleRevisionJob, Journal, Role, Submission, User
-from services.article_metadata import elkolind_master_warnings, short_title_4w
+from services.article_metadata import ArticleMetadataError, elkolind_master_warnings, short_title_4w
 from services.article_pages import (
     MAX_PAGE, assign_article_pages, count_pages, default_volume_issue, has_page_number_field, last_article,
     latest_manuscript, ledger_rows, ledger_xlsx, normalize_volume, page_ledger, page_warnings,
@@ -172,6 +172,45 @@ def _finding_rows(findings) -> list[dict[str, str]]:
         for item in findings]
 
 
+def _generate_error_key(job: ArticleRevisionJob) -> str:
+    return f"article-generate-error-{job.id}"
+
+
+def _generate_and_rerun(session: Session, journal: Journal, user: User, job: ArticleRevisionJob,
+                        *, accept_suggestions: bool = False) -> None:
+    """Generate in one click; a failure stays on screen until the next attempt or metadata change."""
+    key = _generate_error_key(job)
+    st.session_state.pop(key, None)
+    try:
+        if accept_suggestions:
+            accept_all_low_risk_review_findings(session, journal, user, job.id)
+        auto_format_and_generate(session, journal, user, job.id)
+    except Exception as exc:
+        session.rollback()
+        message = str(exc)
+        if isinstance(exc, ArticleMetadataError) and journal.abbreviation.upper() == "ELKOLIND":
+            message += " Lengkapi di bagian \"Review or correct ELKOLIND metadata\", simpan, lalu generate lagi."
+        st.session_state[key] = message
+    st.rerun()
+
+
+def _render_downloads(session: Session, journal: Journal, user: User, job: ArticleRevisionJob) -> None:
+    if not job.artifacts:
+        return
+    st.write("### Unduh hasil")
+    for artifact in sorted(job.artifacts, key=lambda item: (item.version, item.kind), reverse=True):
+        try:
+            filename, content = authorized_article_artifact_bytes(session, journal, user, artifact.id)
+            label = ("Download Formatted Manuscript" if artifact.kind == "FORMATTED_MANUSCRIPT" else
+                     "Download Compliance Report" if artifact.kind == "COMPLIANCE_REPORT" else
+                     f"Download {filename}")
+            st.download_button(f"{label} · v{artifact.version}", content, file_name=filename,
+                mime=XLSX_MIME if filename.endswith(".xlsx") else DOCX_MIME,
+                key=f"article-artifact-{artifact.id}")
+        except Exception as exc:
+            st.error(str(exc))
+
+
 def _render_fast_result(session: Session, journal: Journal, user: User,
                         job: ArticleRevisionJob) -> None:
     findings = job_fast_findings(job)
@@ -207,15 +246,10 @@ def _render_fast_result(session: Session, journal: Journal, user: User,
     review_items = [item for item in job_findings(job) if item.status == "REVIEW_REQUIRED"]
     low_risk = [item for item in review_items if review_finding_can_apply_fix(item)]
     if review_items and job.status in {"ANALYZED", "REVIEW_REQUIRED", "READY_TO_FORMAT"}:
-        if st.button("Accept All Low-Risk Suggestions", disabled=not bool(low_risk),
+        if st.button("Accept Suggestions & Generate", disabled=not bool(low_risk),
+                     help="Accepts every low-risk formatting suggestion, then generates the DOCX. Scientific content is excluded.",
                      key=f"article-fast-low-risk-{job.id}"):
-            try:
-                accept_all_low_risk_review_findings(session, journal, user, job.id)
-                st.success("Low-risk formatting suggestions were recorded. Scientific-content changes were excluded.")
-                st.rerun()
-            except Exception as exc:
-                session.rollback()
-                st.error(str(exc))
+            _generate_and_rerun(session, journal, user, job, accept_suggestions=True)
         if not low_risk:
             st.caption("Remaining review items are ambiguous and were not batch-accepted.")
 
@@ -286,7 +320,7 @@ def _render_page_numbers(session: Session, journal: Journal, user: User, job: Ar
             artifact = assign_article_pages(session, journal, user, job.id, volume=volume, issue=issue,
                 start=start, count=count)
             st.session_state[f"article-pages-saved-{job.id}"] = (
-                f"Halaman {start}–{start + count - 1} tersimpan. Unduh DOCX v{artifact.version} di bawah.")
+                f"Halaman {start}–{start + count - 1} tersimpan. Unduh DOCX v{artifact.version} di atas.")
             st.rerun()
         except Exception as exc:
             session.rollback()
@@ -421,6 +455,7 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
                 try:
                     update_article_job_metadata(session, journal, user, job.id,
                         metadata=revised_values, article_title=corrected_title)
+                    st.session_state.pop(_generate_error_key(job), None)
                     st.rerun()
                 except Exception as exc:
                     session.rollback()
@@ -436,12 +471,7 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
             help="Protected bookmarks, fields, hyperlinks and content controls are retained unchanged. This is also the default Fast Auto Format behavior.")
         analyze_only = secondary.button("Analyze Only", key=f"article-fast-audit-{job.id}")
         if auto_generate or preserve_generate:
-            try:
-                auto_format_and_generate(session, journal, user, job.id)
-                st.rerun()
-            except Exception as exc:
-                session.rollback()
-                st.error(str(exc))
+            _generate_and_rerun(session, journal, user, job)
         if analyze_only:
             try:
                 audit_article_revision_job(session, journal, user, job.id)
@@ -449,6 +479,10 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
             except Exception as exc:
                 session.rollback()
                 st.error(str(exc))
+        if error := st.session_state.get(_generate_error_key(job)):
+            st.error(error)
+        if not job.artifacts and (error or job.status != "UPLOADED"):
+            st.info("DOCX belum dibuat, jadi tombol unduh belum ada. Klik Auto Format & Generate untuk membuatnya.")
     elif job.status in {"UPLOADED", "ANALYZED", "REVIEW_REQUIRED", "READY_TO_FORMAT", "INTEGRITY_FAILED"} and st.button(
         "Run Template Compliance Check", key=f"article-audit-{job.id}"
     ):
@@ -551,19 +585,10 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
         st.success("Integrity checks passed.") if integrity["passed"] else st.error("Integrity check failed; finalization is blocked.")
         with st.expander("Numerical, figure, table, equation, reference and package integrity"):
             st.json(integrity)
+    # Before the page numbers: counting pages can take a while and must not hold back the files.
+    _render_downloads(session, journal, user, job)
     _render_page_numbers(session, journal, user, job)
     _render_page_ledger(session, journal, user)
-    for artifact in sorted(job.artifacts, key=lambda item: (item.version, item.kind), reverse=True):
-        try:
-            filename, content = authorized_article_artifact_bytes(session, journal, user, artifact.id)
-            label = ("Download Formatted Manuscript" if artifact.kind == "FORMATTED_MANUSCRIPT" else
-                     "Download Compliance Report" if artifact.kind == "COMPLIANCE_REPORT" else
-                     f"Download {filename}")
-            st.download_button(f"{label} · v{artifact.version}", content, file_name=filename,
-                mime=XLSX_MIME if filename.endswith(".xlsx") else DOCX_MIME,
-                key=f"article-artifact-{artifact.id}")
-        except Exception as exc:
-            st.error(str(exc))
     if job.status == "FORMATTED" and st.button("Mark formatting job complete after Word inspection", key=f"article-complete-{job.id}"):
         try:
             complete_article_revision_job(session, journal, user, job.id)
