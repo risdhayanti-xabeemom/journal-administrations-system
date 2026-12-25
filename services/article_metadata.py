@@ -387,8 +387,8 @@ def graft_article_master_header_footer(
         additions: dict[str, bytes] = {}
         document = _xml(original_files["word/document.xml"])
         master_document = _xml(master_files["word/document.xml"])
-        template_sections = master_document.xpath(".//w:sectPr", namespaces=NS)
-        target_sections = document.xpath(".//w:sectPr", namespaces=NS)
+        template_sections = master_document.xpath(".//w:sectPr[not(parent::w:sectPrChange)]", namespaces=NS)
+        target_sections = document.xpath(".//w:sectPr[not(parent::w:sectPrChange)]", namespaces=NS)
         if not template_sections or not target_sections:
             raise ArticleMetadataError("The article master and manuscript must contain Word sections.")
         source_rels_name = "word/_rels/document.xml.rels"
@@ -442,18 +442,23 @@ def graft_article_master_header_footer(
                 additions[_rels_path(new_part)] = _bytes(rels)
             return new_part
 
-        master_section = template_sections[-1]
+        # Word sections without their own reference inherit it from the previous section.
+        # ELKOLIND masters are validated on their last section, so only that one is read.
+        master_sections = template_sections[-1:] if elkolind else template_sections
+        title_pages = [_word_on_off_enabled(section.find(W_TAG + "titlePg")) for section in template_sections]
+        opening_page_only = not elkolind and any(title_pages) and not title_pages[-1]
+        effective: dict[tuple[str, str], etree._Element] = {}
+        for section in master_sections:
+            for ref in section:
+                if ref.tag in {W_TAG + "headerReference", W_TAG + "footerReference"}:
+                    kind = "header" if ref.tag == W_TAG + "headerReference" else "footer"
+                    effective[(kind, ref.get(W_TAG + "type", "default"))] = ref
         references: dict[tuple[str, str], str] = {}
         reference_order: list[tuple[str, str]] = []
-        for ref in master_section:
-            if ref.tag not in {W_TAG + "headerReference", W_TAG + "footerReference"}:
-                continue
-            kind = "header" if ref.tag == W_TAG + "headerReference" else "footer"
-            variant = ref.get(W_TAG + "type", "default")
+        for key, ref in effective.items():
             relation = master_by_id.get(ref.get(R_TAG + "id"))
             if relation is None:
                 raise ArticleMetadataError("The article master has a broken header/footer relationship.")
-            key = (kind, variant)
             references[key] = clone_part(_part_target("word/document.xml", relation.get("Target", "")))
             reference_order.append(key)
         if elkolind:
@@ -472,8 +477,6 @@ def graft_article_master_header_footer(
             if ("footer", "first") not in references:
                 references[("footer", "first")] = references[("footer", "default")]
                 reference_order.append(("footer", "first"))
-        if not references:
-            raise ArticleMetadataError("The article master has no header/footer to preserve.")
 
         # Clone master styles under private IDs: manuscript body style IDs are untouched.
         if "word/styles.xml" in original_files and "word/styles.xml" in master_files:
@@ -575,7 +578,8 @@ def graft_article_master_header_footer(
             relation.set("Id", relation_id)
             relation.set("Type", f"{R}/{'header' if 'header' in PurePosixPath(part).name.lower() else 'footer'}")
             relation.set("Target", posixpath.relpath(part, "word"))
-        for section in target_sections:
+        # A master without any header/footer has nothing to apply: the manuscript keeps its own.
+        for number, section in enumerate(target_sections if references else []):
             for old in list(section):
                 if old.tag in {W_TAG + "headerReference", W_TAG + "footerReference"}:
                     section.remove(old)
@@ -588,7 +592,8 @@ def graft_article_master_header_footer(
                 section.insert(index, node)
                 index += 1
             title_page = section.find(W_TAG + "titlePg")
-            needs_first = any(variant == "first" for _, variant in references)
+            needs_first = (any(variant == "first" for _, variant in references)
+                           and not (opening_page_only and number))
             if needs_first and title_page is None:
                 title_page = etree.Element(W_TAG + "titlePg")
                 doc_grid = section.find(W_TAG + "docGrid")
@@ -599,7 +604,7 @@ def graft_article_master_header_footer(
         original_files[source_rels_name] = _bytes(source_rels)
         original_files["[Content_Types].xml"] = _bytes(original_ct)
         settings_name = "word/settings.xml"
-        if settings_name in original_files and (elkolind or
+        if settings_name in original_files and references and (elkolind or
                 b"evenAndOddHeaders" in master_files.get(settings_name, b"")):
             settings = _xml(original_files[settings_name])
             if settings.find(W_TAG + "evenAndOddHeaders") is None:
@@ -619,6 +624,7 @@ def graft_article_master_header_footer(
             "master_parts_copied": len(copied),
             "master_media_copied": media_count,
             "native_page_field_created": page_field_created,
+            "applied": bool(references),
         }
 
 

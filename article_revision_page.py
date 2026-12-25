@@ -246,12 +246,13 @@ def _render_fast_result(session: Session, journal: Journal, user: User,
     review_items = [item for item in job_findings(job) if item.status == "REVIEW_REQUIRED"]
     low_risk = [item for item in review_items if review_finding_can_apply_fix(item)]
     if review_items and job.status in {"ANALYZED", "REVIEW_REQUIRED", "READY_TO_FORMAT"}:
-        if st.button("Accept Suggestions & Generate", disabled=not bool(low_risk),
-                     help="Accepts every low-risk formatting suggestion, then generates the DOCX. Scientific content is excluded.",
-                     key=f"article-fast-low-risk-{job.id}"):
-            _generate_and_rerun(session, journal, user, job, accept_suggestions=True)
-        if not low_risk:
-            st.caption("Remaining review items are ambiguous and were not batch-accepted.")
+        if low_risk:
+            if st.button("Accept Suggestions & Generate",
+                         help="Accepts every low-risk formatting suggestion, then generates the DOCX. Scientific content is excluded.",
+                         key=f"article-fast-low-risk-{job.id}"):
+                _generate_and_rerun(session, journal, user, job, accept_suggestions=True)
+        else:
+            st.caption("Tidak ada saran yang bisa disetujui otomatis. Ini tidak menghalangi pembuatan DOCX.")
 
     exceptions = [item for item in findings
                   if item.status in {"WARNING", "WARNING_PRESERVED", "REVIEW_REQUIRED", "BLOCKING"}]
@@ -583,6 +584,9 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
     if job.integrity_json:
         integrity = json.loads(job.integrity_json)
         st.success("Integrity checks passed.") if integrity["passed"] else st.error("Integrity check failed; finalization is blocked.")
+        if integrity.get("master_header_footer", {}).get("applied") is False:
+            st.warning("Template jurnal ini tidak punya header/footer, jadi header/footer naskah penulis dipertahankan. "
+                       "Untuk memakai header/footer jurnal, unggah template yang memilikinya di Administration → Templates.")
         with st.expander("Numerical, figure, table, equation, reference and package integrity"):
             st.json(integrity)
     # Before the page numbers: counting pages can take a while and must not hold back the files.
