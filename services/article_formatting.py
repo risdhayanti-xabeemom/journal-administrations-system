@@ -49,6 +49,7 @@ ROLE_STYLE = {"title": "Title", "body": "Normal", "heading1": "Heading 1", "head
               "keywords": "Keywords", "reference": "Reference", "figure_caption": "Figure Caption",
               "table_caption": "Table Caption"}
 W_TAG = f"{{{W}}}"
+FIGURE_TAGS = (W_TAG + "drawing", W_TAG + "pict", W_TAG + "object")
 ELKOLIND_FORMAT_TARGET = "ELKOLIND_SEMANTIC_FORMATTING"
 ELKOLIND_FORMAT_FIX_ID = "document:elkolind_semantic_formatting:apply"
 # Kept as an alias (not a redefinition) so the two modules' notion of "known section name"
@@ -222,10 +223,21 @@ def _protected_caption_status(paragraph: etree._Element, info, *, confirmed: boo
     return status, object_type, reason
 
 
+def _inside_figure(element: etree._Element) -> bool:
+    return any(ancestor.tag in FIGURE_TAGS for ancestor in element.iterancestors())
+
+
+def _figure_text_only(paragraph: etree._Element) -> bool:
+    """True for text that belongs to a figure (text boxes, shapes), which is never audited or reformatted."""
+    return _inside_figure(paragraph) or (
+        not _ordinary_text_runs(paragraph) and next(paragraph.iter(*FIGURE_TAGS), None) is not None)
+
+
 def _ordinary_text_runs(paragraph: etree._Element) -> list[etree._Element]:
-    """Return visible Word text runs while excluding Office Math objects."""
+    """Return visible Word text runs while excluding Office Math objects and text inside figures."""
     return [run for run in paragraph.xpath(".//w:r[w:t]", namespaces=NS)
-            if not any(etree.QName(ancestor).namespace == NS["m"] for ancestor in run.iterancestors())]
+            if not _inside_figure(run) and
+            not any(etree.QName(ancestor).namespace == NS["m"] for ancestor in run.iterancestors())]
 
 
 def _on_off_value(element: etree._Element | None) -> bool:
@@ -604,6 +616,8 @@ def _elkolind_semantic_compliant(root: etree._Element, styles: etree._Element,
         if spec is None:
             continue
         paragraph = paragraphs[info.index - 1]
+        if _figure_text_only(paragraph):
+            continue
         if role in {"figure_caption", "table_caption"} and not _caption_position_confirmed(paragraph, info.kind):
             # Caption-like prose without the expected adjacent object remains an
             # editor-review item and is intentionally excluded from auto-formatting.
@@ -746,7 +760,8 @@ def audit_article(manuscript: bytes, profile: dict[str, object], rules: dict[str
             attribute="elkolind_semantic_format",
             value="ELKOLIND",
         ))
-        role_records = [(item, _role(item, first_text, structure)) for item in structure.paragraphs]
+        role_records = [(item, _role(item, first_text, structure)) for item in structure.paragraphs
+                        if not _figure_text_only(paragraphs[item.index - 1])]
 
         def summary_status(roles: set[str], *, caption: bool = False) -> tuple[str, str]:
             selected = [(item, role) for item, role in role_records if role in roles]
@@ -823,6 +838,8 @@ def audit_article(manuscript: bytes, profile: dict[str, object], rules: dict[str
         if role is None or role not in style_profile:
             continue
         paragraph = paragraphs[info.index - 1]
+        if _figure_text_only(paragraph):
+            continue
         if role != "table_cell" and any(ancestor.tag == W_TAG + "tbl" for ancestor in paragraph.iterancestors()):
             continue
         if role == "title" and not any(value.lower() == "title" for value in paragraph.xpath("./w:pPr/w:pStyle/@w:val", namespaces=NS)):
@@ -919,6 +936,8 @@ def audit_article(manuscript: bytes, profile: dict[str, object], rules: dict[str
             if normalized is None:
                 continue
             paragraph = paragraphs[info.index - 1]
+            if _figure_text_only(paragraph):
+                continue
             confirmed = _caption_position_confirmed(paragraph, info.kind)
             protected = _protected_caption_status(paragraph, info, confirmed=confirmed, normalized=normalized)
             status = (protected[0] if protected else
@@ -1086,6 +1105,8 @@ def _apply_elkolind_semantic_formatting(root: etree._Element, styles: etree._Ele
         if spec is None:
             continue
         paragraph = paragraphs[info.index - 1]
+        if _figure_text_only(paragraph):
+            continue
         if role in {"figure_caption", "table_caption"} and not _caption_position_confirmed(paragraph, info.kind):
             continue
         if role in {"figure_caption", "table_caption"} and _protected_word_object_types(paragraph):
