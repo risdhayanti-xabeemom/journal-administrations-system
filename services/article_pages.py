@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from models import ArticleRevisionArtifact, ArticleRevisionJob, Journal, User
+from services import article_metadata
 from services.article_revision_service import (
     ArticleRevisionRuleError, _job, article_revision_jobs, authorized_article_artifact_bytes,
 )
@@ -83,6 +84,20 @@ def set_start_page(content: bytes, start: int) -> bytes:
         with ZipFile(result, "w", ZIP_DEFLATED) as output:
             for member in source.infolist():
                 output.writestr(member, document if member.filename == "word/document.xml" else source.read(member.filename))
+    return result.getvalue()
+
+
+def print_page_range(content: bytes, values: dict[str, str]) -> bytes:
+    """Fill volume, issue, year and page range in the page headers and the first-page journal banner."""
+    result = io.BytesIO()
+    with ZipFile(io.BytesIO(content)) as source, ZipFile(result, "w", ZIP_DEFLATED) as output:
+        for member in source.infolist():
+            data = source.read(member.filename)
+            if re.fullmatch(r"word/(?:document|[^/]*header[^/]*)\.xml", member.filename, re.I):
+                root = etree.fromstring(data)
+                if article_metadata.fill_volume_line(root, values):
+                    data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+            output.writestr(member, data)
     return result.getvalue()
 
 
@@ -218,7 +233,12 @@ def assign_article_pages(session: Session, journal: Journal, user: User, job_id:
         raise ArticleRevisionRuleError("Halaman awal dan jumlah halaman minimal 1.")
     store = storage or get_revision_storage()
     _, content = authorized_article_artifact_bytes(session, journal, user, source.id, storage=store)
-    key, digest = store.put(job.id, "formatted_manuscript", set_start_page(content, start), ".docx")
+    numbered = set_start_page(content, start)
+    if journal.abbreviation.upper() != "ELKOLIND":
+        numbered = print_page_range(numbered, {
+            "volume": volume, "issue": issue, "publication_year": str(_metadata(job).get("publication_year") or ""),
+            "page_start": str(start), "page_end": str(start + count - 1)})
+    key, digest = store.put(job.id, "formatted_manuscript", numbered, ".docx")
     version = (session.scalar(select(func.max(ArticleRevisionArtifact.version))
                               .where(ArticleRevisionArtifact.job_id == job.id)) or 0) + 1
     artifact = ArticleRevisionArtifact(job_id=job.id, kind="FORMATTED_MANUSCRIPT", version=version,

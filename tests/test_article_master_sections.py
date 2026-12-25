@@ -11,7 +11,7 @@ from docx.enum.section import WD_SECTION
 from docx.oxml import OxmlElement
 
 from services.article_metadata import ArticleMetadataError
-from services.article_pages import printed_volume_issue
+from services.article_pages import assign_article_pages, printed_volume_issue
 from services.article_revision_service import (
     auto_format_and_generate, authorized_article_artifact_bytes, create_article_revision_job,
     update_article_job_metadata,
@@ -151,3 +151,39 @@ def test_whole_paragraph_in_a_heading_style_is_text_not_a_heading():
     structure = analyze_manuscript(_save(manuscript))
     assert [item.kind for item in structure.paragraphs] == ["ABSTRACT_HEADING", "PARAGRAPH", "SECTION_HEADING"]
     assert structure.abstract == text
+
+
+def _lines(document, first_page: bool = True) -> list[str]:
+    if first_page:
+        return [item.text.strip() for item in document.tables[0].cell(0, 0).paragraphs]
+    return [item.text.strip() for item in document.sections[0].header.paragraphs]
+
+
+def test_first_page_and_header_get_volume_then_pages(case):  # noqa: F811
+    session, store, _elkolind, journal, _editor, user, _finance, _submission = case
+    upload_article_template(session, journal, user, filename="t.docx", content=_placeholder_master(),
+        rules={"header_footer_mode": "MASTER"}, storage=store)
+    manuscript = Document(io.BytesIO(_manuscript()))
+    table = manuscript.add_table(rows=1, cols=1)
+    manuscript.paragraphs[0]._p.addprevious(table._tbl)
+    line = table.cell(0, 0).paragraphs[0]
+    for part in ("  ", "V", "ol. x No. ", "x (20xx", ") xx - ", "xx"):
+        line.add_run(part)
+    reference = "Vol. 9 No. 8 (2019) 12 - 15"
+    manuscript.add_paragraph(reference)
+    job = create_article_revision_job(session, journal, user, submission=None, title="Artikel", submission_identifier="1",
+        mode="TEMPLATE_ONLY", filename="a.docx", content=_save(manuscript), storage=store,
+        metadata={"volume": "5", "issue": "2", "publication_year": "2026", "authors": "Ani Sari"})
+
+    def read(artifact):
+        return Document(io.BytesIO(authorized_article_artifact_bytes(session, journal, user, artifact.id, storage=store)[1]))
+
+    document = read(auto_format_and_generate(session, journal, user, job.id, storage=store)[0])
+    assert _lines(document) == ["Vol. 5 No. 2 (2026) xx - xx"]
+    # Assigning pages twice must replace the earlier range, not keep it.
+    for start, end in ((37, 40), (9, 12)):
+        document = read(assign_article_pages(session, journal, user, job.id, volume="5", issue="2",
+                                             start=start, count=4, storage=store))
+        assert _lines(document) == [f"Vol. 5 No. 2 (2026) {start} - {end}"]
+        assert f"JASENS Vol. 5 No. 2 (2026) {start} – {end}" in _lines(document, first_page=False)
+        assert document.paragraphs[-1].text == reference
