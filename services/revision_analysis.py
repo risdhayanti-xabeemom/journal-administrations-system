@@ -97,6 +97,8 @@ AFFILIATION_RE = re.compile(
     r"jurusan|program studi|\bprodi\b|\bjalan\b|\bjl\.|kampus|campus|\bkota\b|\bkabupaten\b|\bindonesia\b|"
     r"\bpo\.? ?box\b|\b\d{5}\b", re.I)
 
+MAX_HEADING_WORDS = 40
+
 # Top-level ELKOLIND section names, used to recognize a section heading whose "1."/"2." number
 # is rendered by Word's own multilevel-list numbering (w:numPr) rather than typed into the run
 # text -- a common authoring pattern that leaves no leading digit in _paragraph_text()'s output
@@ -123,7 +125,9 @@ def _kind(text: str, style: str, in_table: bool) -> str:
         return "ABSTRACT_HEADING"
     if lower.startswith(("keywords:", "kata kunci:")):
         return "KEYWORDS"
-    if style.lower().startswith("heading") or re.match(r"^\d+(?:\.\d+)*\.?\s+[A-Za-z]", text):
+    # Authors sometimes leave a heading style on a whole paragraph; that is text, not a heading.
+    heading_style = style.lower().startswith("heading") and len(text.split()) <= MAX_HEADING_WORDS
+    if heading_style or re.match(r"^\d+(?:\.\d+)*\.?\s+[A-Za-z]", text):
         return "SECTION_HEADING"
     return "PARAGRAPH"
 

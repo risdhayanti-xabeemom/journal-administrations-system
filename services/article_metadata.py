@@ -300,6 +300,59 @@ def _append_page_field(root: etree._Element) -> None:
             element.set(W_TAG + "fldCharType", kind)
 
 
+SAMPLE_AUTHORS_RE = re.compile(r"\s*Penulis\s*1\s*,\s*Penulis\s*2\b.*", re.I)
+
+
+def _replace_sample_authors(root: etree._Element, authors: str) -> int:
+    """Swap a master's sample line "Penulis1, Penulis2" for the real author names."""
+    count = 0
+    for paragraph in root.xpath(".//w:p", namespaces=NS):
+        nodes = [node for node in paragraph.xpath(".//w:t", namespaces=NS) if node.text]
+        text = "".join(node.text for node in nodes)
+        if not SAMPLE_AUTHORS_RE.fullmatch(text):
+            continue
+        if not authors:
+            raise ArticleMetadataError('Header template masih berisi contoh "Penulis1, Penulis2". Isi nama penulis artikel ini.')
+        _splice_text_nodes(nodes, 0, len(text), authors)
+        count += 1
+    return count
+
+
+VOLUME_LINE_RE = re.compile(
+    r"\bVol\s*\.?\s*(?P<volume>[A-Za-z0-9-]+)\s*No\s*\.?\s*(?P<issue>[A-Za-z0-9-]+)\s*"
+    r"\(\s*(?P<publication_year>[0-9x]{4})\s*\)(?:\s*(?P<page_start>xx|\d+)\s*[-–—]\s*(?P<page_end>xx|\d+))?", re.I)
+
+
+def fill_volume_line(root: etree._Element, values: dict[str, str]) -> int:
+    """Fill "Vol. x No. x (20xx) xx - xx" in a page header or in the journal banner above the abstract.
+
+    Only non-empty values are printed. In the article body the line must stand alone and come before
+    the abstract, so a reference such as "Vol. 5 No. 1 (2020) 12-15" is never touched.
+    """
+    count, is_body = 0, root.tag == W_TAG + "document"
+    for paragraph in root.xpath(".//w:p", namespaces=NS):
+        nodes = [node for node in paragraph.xpath(".//w:t", namespaces=NS) if node.text]
+        text = "".join(node.text for node in nodes)
+        if is_body and re.match(r"\s*(?:abstract|abstrak)\b", text, re.I):
+            break
+        match = VOLUME_LINE_RE.search(text)
+        if match is None or (is_body and match.group(0) != text.strip()):
+            continue
+        for key in ("page_end", "page_start", "publication_year", "issue", "volume"):
+            if match.group(key) and values.get(key) and match.group(key) != values[key]:
+                _splice_text_nodes(nodes, match.start(key), match.end(key), values[key])
+                count += 1
+    return count
+
+
+def _check_journal_metadata(values: dict[str, str]) -> None:
+    for key in ("volume", "issue"):
+        if values.get(key) and not re.fullmatch(r"[A-Za-z0-9-]{1,16}", values[key]):
+            raise ArticleMetadataError(f"Invalid {key}.")
+    if values.get("publication_year") and not re.fullmatch(r"\d{4}", values["publication_year"]):
+        raise ArticleMetadataError("Publication year must have four digits.")
+
+
 def elkolind_master_warnings(content: bytes) -> list[str]:
     """Read-only conversion checklist; the uploaded official DOCX is never edited."""
     warnings: list[str] = []
@@ -381,14 +434,16 @@ def graft_article_master_header_footer(
             raise ArticleMetadataError(
                 "Active ELKOLIND Article Master failed validation: " + "; ".join(warnings)
             )
+    else:
+        _check_journal_metadata(values)
     with ZipFile(io.BytesIO(manuscript)) as source, ZipFile(io.BytesIO(master)) as template:
         original_files = {name: source.read(name) for name in source.namelist()}
         master_files = {name: template.read(name) for name in template.namelist()}
         additions: dict[str, bytes] = {}
         document = _xml(original_files["word/document.xml"])
         master_document = _xml(master_files["word/document.xml"])
-        template_sections = master_document.xpath(".//w:sectPr", namespaces=NS)
-        target_sections = document.xpath(".//w:sectPr", namespaces=NS)
+        template_sections = master_document.xpath(".//w:sectPr[not(parent::w:sectPrChange)]", namespaces=NS)
+        target_sections = document.xpath(".//w:sectPr[not(parent::w:sectPrChange)]", namespaces=NS)
         if not template_sections or not target_sections:
             raise ArticleMetadataError("The article master and manuscript must contain Word sections.")
         source_rels_name = "word/_rels/document.xml.rels"
@@ -442,18 +497,23 @@ def graft_article_master_header_footer(
                 additions[_rels_path(new_part)] = _bytes(rels)
             return new_part
 
-        master_section = template_sections[-1]
+        # Word sections without their own reference inherit it from the previous section.
+        # ELKOLIND masters are validated on their last section, so only that one is read.
+        master_sections = template_sections[-1:] if elkolind else template_sections
+        title_pages = [_word_on_off_enabled(section.find(W_TAG + "titlePg")) for section in template_sections]
+        opening_page_only = not elkolind and any(title_pages) and not title_pages[-1]
+        effective: dict[tuple[str, str], etree._Element] = {}
+        for section in master_sections:
+            for ref in section:
+                if ref.tag in {W_TAG + "headerReference", W_TAG + "footerReference"}:
+                    kind = "header" if ref.tag == W_TAG + "headerReference" else "footer"
+                    effective[(kind, ref.get(W_TAG + "type", "default"))] = ref
         references: dict[tuple[str, str], str] = {}
         reference_order: list[tuple[str, str]] = []
-        for ref in master_section:
-            if ref.tag not in {W_TAG + "headerReference", W_TAG + "footerReference"}:
-                continue
-            kind = "header" if ref.tag == W_TAG + "headerReference" else "footer"
-            variant = ref.get(W_TAG + "type", "default")
+        for key, ref in effective.items():
             relation = master_by_id.get(ref.get(R_TAG + "id"))
             if relation is None:
                 raise ArticleMetadataError("The article master has a broken header/footer relationship.")
-            key = (kind, variant)
             references[key] = clone_part(_part_target("word/document.xml", relation.get("Target", "")))
             reference_order.append(key)
         if elkolind:
@@ -472,8 +532,6 @@ def graft_article_master_header_footer(
             if ("footer", "first") not in references:
                 references[("footer", "first")] = references[("footer", "default")]
                 reference_order.append(("footer", "first"))
-        if not references:
-            raise ArticleMetadataError("The article master has no header/footer to preserve.")
 
         # Clone master styles under private IDs: manuscript body style IDs are untouched.
         if "word/styles.xml" in original_files and "word/styles.xml" in master_files:
@@ -525,11 +583,17 @@ def graft_article_master_header_footer(
             original_files["word/styles.xml"] = _bytes(styles)
 
         replacement_count = _replace_tokens(document, values)
+        printed = {key: values.get(key, "") for key in ("volume", "issue", "publication_year")}
+        if not elkolind:
+            replacement_count += fill_volume_line(document, printed)
         page_field_created = False
         all_parts = {**original_files, **additions}
         for (kind, _variant), part in references.items():
             root = _xml(additions[part])
             replacement_count += _replace_tokens(root, values)
+            if kind == "header" and not elkolind:
+                replacement_count += _replace_sample_authors(root, values.get("authors", ""))
+                replacement_count += fill_volume_line(root, printed)
             if kind == "header" and values.get("doi_full"):
                 _link_doi(root, part, all_parts, values["doi_full"])
             additions[part] = _bytes(root)
@@ -575,7 +639,8 @@ def graft_article_master_header_footer(
             relation.set("Id", relation_id)
             relation.set("Type", f"{R}/{'header' if 'header' in PurePosixPath(part).name.lower() else 'footer'}")
             relation.set("Target", posixpath.relpath(part, "word"))
-        for section in target_sections:
+        # A master without any header/footer has nothing to apply: the manuscript keeps its own.
+        for number, section in enumerate(target_sections if references else []):
             for old in list(section):
                 if old.tag in {W_TAG + "headerReference", W_TAG + "footerReference"}:
                     section.remove(old)
@@ -588,7 +653,8 @@ def graft_article_master_header_footer(
                 section.insert(index, node)
                 index += 1
             title_page = section.find(W_TAG + "titlePg")
-            needs_first = any(variant == "first" for _, variant in references)
+            needs_first = (any(variant == "first" for _, variant in references)
+                           and not (opening_page_only and number))
             if needs_first and title_page is None:
                 title_page = etree.Element(W_TAG + "titlePg")
                 doc_grid = section.find(W_TAG + "docGrid")
@@ -599,7 +665,7 @@ def graft_article_master_header_footer(
         original_files[source_rels_name] = _bytes(source_rels)
         original_files["[Content_Types].xml"] = _bytes(original_ct)
         settings_name = "word/settings.xml"
-        if settings_name in original_files and (elkolind or
+        if settings_name in original_files and references and (elkolind or
                 b"evenAndOddHeaders" in master_files.get(settings_name, b"")):
             settings = _xml(original_files[settings_name])
             if settings.find(W_TAG + "evenAndOddHeaders") is None:
@@ -619,6 +685,7 @@ def graft_article_master_header_footer(
             "master_parts_copied": len(copied),
             "master_media_copied": media_count,
             "native_page_field_created": page_field_created,
+            "applied": bool(references),
         }
 
 
@@ -634,6 +701,8 @@ def graft_integrity(before: bytes, after: bytes, values: dict[str, str], *, elko
         )
         expected_body = _xml(source.read("word/document.xml"))
         _replace_tokens(expected_body, values)
+        if not elkolind:
+            fill_volume_line(expected_body, {key: values.get(key, "") for key in ("volume", "issue", "publication_year")})
         # Round-trip through the same serialize/reparse the real graft output already went
         # through (read back from a zip). lxml normalizes an in-memory empty string left on a
         # run that _splice_text_nodes blanked out (text == "") to no text node at all (text is
