@@ -319,3 +319,7 @@ Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/them
 ## Revisi LoA (nama penulis dilengkapi)
 
 Di halaman Letters of Acceptance, LoA berstatus VALID punya bagian "Unggah revisi LoA". Admin mengunggah PDF hasil koreksi (DOCX opsional) beserta alasan. Nomor surat dan QR verifikasi tidak berubah; hash dokumen diperbarui dan file lama tercatat di audit log (`LOA_REVISION_UPLOADED`). Author yang mengunduh LoA akan mendapat file revisi.
+
+## Nomor halaman artikel
+
+Setelah artikel diformat di Quick Template Revision, bagian "Nomor halaman" mengatur halaman awal DOCX. Halaman melanjutkan artikel terakhir di volume yang sama (lintas nomor terbitan) dan kembali ke 1 untuk volume baru. Untuk volume yang sudah berjalan di spreadsheet, isi halaman awal sekali pada artikel pertama. Tabrakan dan halaman terlewat hanya diperingatkan; artikel lain tidak digeser. Jumlah halaman dihitung dengan LibreOffice, jadi cocokkan dengan Word. Teks halaman yang diketik manual tidak ikut berubah.
