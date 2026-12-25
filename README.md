@@ -320,6 +320,10 @@ Warna portal mengikuti jurnal (ELKOLIND hijau, JASENS ungu) lewat `services/them
 
 Di halaman Letters of Acceptance, LoA berstatus VALID punya bagian "Unggah revisi LoA". Admin mengunggah PDF hasil koreksi (DOCX opsional) beserta alasan. Nomor surat dan QR verifikasi tidak berubah; hash dokumen diperbarui dan file lama tercatat di audit log (`LOA_REVISION_UPLOADED`). Author yang mengunduh LoA akan mendapat file revisi.
 
+## Format tabel artikel
+
+Untuk jurnal selain ELKOLIND, tabel naskah yang punya judul ("Tabel 1 ...") mengikuti contoh tabel berjudul pertama di template yang hanya memakai garis horizontal: garis, huruf, ukuran, perataan, dan judul di atas tabel. Tabel dengan banyak kolom memakai ukuran terbesar yang muat tanpa memotong kata (minimal 6pt). Isi sel tidak berubah; tabel tanpa judul (rumus, gambar, kop) tidak disentuh. Jika template tidak punya contoh seperti itu, tabel dibiarkan.
+
 ## Nomor halaman artikel
 
 Setelah artikel diformat di Quick Template Revision, bagian "Nomor halaman" mengatur halaman awal DOCX. Halaman melanjutkan artikel terakhir di volume yang sama (lintas nomor terbitan) dan kembali ke 1 untuk volume baru. Untuk volume yang sudah berjalan di spreadsheet, isi halaman awal sekali pada artikel pertama. Tabrakan dan halaman terlewat hanya diperingatkan; artikel lain tidak digeser. Jumlah halaman dihitung dengan LibreOffice, jadi cocokkan dengan Word. Untuk jurnal selain ELKOLIND, baris berpola `Vol. x No. x (20xx) xx - xx` di header dan di kop halaman pertama ikut diisi: volume, nomor, dan tahun dari "Data terbitan untuk header", rentang halaman saat nomor halaman disimpan. Teks lain yang diketik manual (ISSN, tanggal diterima/terbit) tidak ikut berubah.

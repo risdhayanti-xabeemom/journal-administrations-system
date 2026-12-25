@@ -20,6 +20,7 @@ from services.article_metadata import (
     elkolind_master_blockers, elkolind_master_warnings, graft_article_master_header_footer, graft_integrity,
     resolve_elkolind_metadata,
 )
+from services.article_tables import format_tables
 from services.article_template_service import (
     active_article_template, article_template_config, authorized_article_template_bytes,
 )
@@ -547,6 +548,9 @@ def generate_formatted_manuscript(session: Session, journal: Journal, user: User
                      if item.id in approved | review_apply_ids and item.target != MASTER_HEADER_FOOTER_TARGET}
     formatted_body = apply_safe_fixes(original, applicable, body_approved)
     integrity = formatting_integrity(original, formatted_body)
+    # ELKOLIND has its own fixed table rules; other journals follow the sample table in their template.
+    if integrity["passed"] and not elkolind:
+        formatted_body, integrity["tables"] = format_tables(formatted_body, template_bytes)
     formatted = formatted_body
     if integrity["passed"] and config.get("rules", {}).get("header_footer_mode") == "MASTER":
         rules = config["rules"]
