@@ -665,16 +665,47 @@ def generate_from_template(
 
 
 def add_draft_header(docx_path: str | Path, label: str) -> None:
-    """Print a red draft label in the header of every section so a downloaded preview is never mistaken for an issued LoA."""
+    """Print a red draft label at the bottom edge of every page.
+
+    The label sits in a frame positioned on the page, so the letter keeps the layout and the page
+    count it will have once issued.
+    """
     from docx import Document
+    from docx.enum.text import WD_LINE_SPACING
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
     from docx.shared import Pt, RGBColor
 
     document = Document(str(docx_path))
-    for section in document.sections:
-        headers = [section.header, section.first_page_header, section.even_page_header]
-        for header in headers:
-            header.is_linked_to_previous = False
-            run = header.add_paragraph().add_run(label)
+    created = False
+    for index, section in enumerate(document.sections):
+        for kind in ("header", "first_page_header", "even_page_header"):
+            header = getattr(section, kind)
+            if header.is_linked_to_previous:
+                if index:  # Shows the previous section's header, label included.
+                    if created and kind == "header":
+                        section.header_distance = Pt(0)
+                    continue
+                header.is_linked_to_previous = False
+                # The template has no header: the new empty one must not take up any height.
+                blank = header.paragraphs[0].paragraph_format
+                blank.space_before = blank.space_after = Pt(0)
+                blank.line_spacing_rule, blank.line_spacing = WD_LINE_SPACING.EXACTLY, Pt(1)
+                if kind == "header":
+                    created = True
+                    section.header_distance = Pt(0)
+            elif kind == "header":
+                created = False
+            anchor = OxmlElement("w:p")
+            header._element.insert(0, anchor)
+            paragraph = header.paragraphs[0]
+            frame = OxmlElement("w:framePr")
+            for key, value in (("wrap", "around"), ("vAnchor", "page"), ("hAnchor", "page"), ("xAlign", "center"),
+                               ("y", str(int(section.page_height.twips) - 260))):
+                frame.set(qn(f"w:{key}"), value)
+            paragraph._p.get_or_add_pPr().append(frame)
+            paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(0)
+            run = paragraph.add_run(label)
             run.bold = True
             run.font.size = Pt(9)
             run.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)

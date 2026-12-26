@@ -5,6 +5,7 @@ import time
 import uuid
 import json
 import base64
+import logging
 import hashlib
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -275,7 +276,8 @@ def notice_error(exc: Exception) -> None:
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
     else:
-        st.error("The operation could not be completed. Check the server log.")
+        logging.getLogger("jas").exception("Operation failed", exc_info=exc)
+        st.error(f"The operation could not be completed ({type(exc).__name__}). Check the server log.")
 
 
 def show_pdf(path: str | Path, *, height: int = 900) -> None:
@@ -770,6 +772,9 @@ def import_articles_report(session, journal: Journal, user: User) -> None:
 
 def loa_page(session, journal: Journal, user: User) -> None:
     st.title("Letters of Acceptance")
+    if issued_message := st.session_state.pop("loa-issued-message", None):
+        st.success(issued_message)
+        st.toast(issued_message, icon="✅")
     accepted = list(session.scalars(select(Submission).where(Submission.journal_id == journal.id, Submission.editorial_status == EditorialStatus.ACCEPTED).order_by(Submission.date_accepted.desc())))
     if accepted:
         sid = st.selectbox("Accepted submission", [str(x.id) for x in accepted], format_func=lambda value: next(f"{x.ojs_submission_id or 'Manual'} · {x.manuscript_title[:90]}" for x in accepted if str(x.id) == value))
@@ -830,6 +835,10 @@ def loa_page(session, journal: Journal, user: User) -> None:
                 downloads[0].download_button("Download preview DOCX", preview_docx.read_bytes(), file_name=f"DRAFT-{journal.abbreviation}-LoA.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             if preview_pdf and preview_pdf.is_file():
                 downloads[1].download_button("Download preview PDF", preview_pdf.read_bytes(), file_name=f"DRAFT-{journal.abbreviation}-LoA.pdf", mime="application/pdf")
+            # Above the button, so an error is on screen where the user just clicked.
+            outcome = st.container()
+            if issue_error := preview_state.pop("error", None):
+                outcome.error(issue_error)
             overflow_allowed = False
             if preview_state.get("page_count", 0) > 1:
                 overflow_allowed = st.checkbox("I reviewed every preview page and explicitly approve multi-page issuance.")
@@ -839,23 +848,30 @@ def loa_page(session, journal: Journal, user: User) -> None:
             can_issue = can_issue and not (needs_signature and not has_signature)
             if st.button(label, type="primary", disabled=not can_issue, key=f"issue-{submission.id}"):
                 try:
-                    issued = issue_loa(
-                        session,
-                        submission,
-                        user,
-                        reissue=bool(current),
-                        printed_date=date.fromisoformat(preview_state["printed_date"]),
-                        reissue_reason=reason,
-                        allow_overflow=overflow_allowed,
-                        overrides=preview_state["overrides"],
-                    )
-                    session.commit()
+                    with outcome, st.spinner("Menerbitkan LoA… (bisa sampai satu menit)"):
+                        issued = issue_loa(
+                            session,
+                            submission,
+                            user,
+                            reissue=bool(current),
+                            printed_date=date.fromisoformat(preview_state["printed_date"]),
+                            reissue_reason=reason,
+                            allow_overflow=overflow_allowed,
+                            overrides=preview_state["overrides"],
+                        )
+                        number = issued.document_number
+                        session.commit()
                     st.session_state.pop(preview_key, None)
-                    st.success(f"LoA {issued.document_number} issued.")
+                    st.session_state["loa-issued-message"] = f"LoA {number} berhasil diterbitkan. Unduh PDF-nya di Document history di bawah."
                     st.rerun()
                 except Exception as exc:
                     session.rollback()
-                    notice_error(exc)
+                    if getattr(exc, "page_count", None):
+                        preview_state.update(page_count=exc.page_count, error=str(exc))
+                        st.rerun()
+                    with outcome:
+                        notice_error(exc)
+                    st.toast("LoA belum terbit. Lihat pesan di atas tombol.", icon="⚠️")
             if preview_pdf and preview_pdf.is_file():
                 show_pdf(preview_pdf)
     else:
