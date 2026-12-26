@@ -323,8 +323,19 @@ VOLUME_LINE_RE = re.compile(
     r"\(\s*(?P<publication_year>[0-9x]{4})\s*\)(?:\s*(?P<page_start>xx|\d+)\s*[-–—]\s*(?P<page_end>xx|\d+))?", re.I)
 
 
+# Fixed by the journal; other journals use the e-ISSN from their journal settings.
+FIXED_E_ISSN = {"JASENS": "2723-5467"}
+E_ISSN_RE = re.compile(r"(?:\be-?\s?ISSN|\bISSN\b[^:\d]*\b(?:elektronik|electronic|online|media)\b[^:\d]*)\s*:?\s*"
+                       r"(?P<e_issn>[0-9x]{4}\s*[-–]\s*[0-9x]{4})", re.I)
+PRINTED_FIELDS = ("volume", "issue", "publication_year", "e_issn")
+
+
+def journal_e_issn(abbreviation: str, configured: str | None) -> str:
+    return FIXED_E_ISSN.get(abbreviation.upper()) or (configured or "").strip()
+
+
 def fill_volume_line(root: etree._Element, values: dict[str, str]) -> int:
-    """Fill "Vol. x No. x (20xx) xx - xx" in a page header or in the journal banner above the abstract.
+    """Fill "Vol. x No. x (20xx) xx - xx" and the e-ISSN in a page header or in the journal banner above the abstract.
 
     Only non-empty values are printed. In the article body the line must stand alone and come before
     the abstract, so a reference such as "Vol. 5 No. 1 (2020) 12-15" is never touched.
@@ -335,6 +346,12 @@ def fill_volume_line(root: etree._Element, values: dict[str, str]) -> int:
         text = "".join(node.text for node in nodes)
         if is_body and re.match(r"\s*(?:abstract|abstrak)\b", text, re.I):
             break
+        issn = E_ISSN_RE.search(text) if values.get("e_issn") else None
+        if issn and issn.group("e_issn") != values["e_issn"]:
+            _splice_text_nodes(nodes, issn.start("e_issn"), issn.end("e_issn"), values["e_issn"])
+            count += 1
+            nodes = [node for node in nodes if node.text]
+            text = "".join(node.text for node in nodes)
         match = VOLUME_LINE_RE.search(text)
         if match is None or (is_body and match.group(0) != text.strip()):
             continue
@@ -583,7 +600,7 @@ def graft_article_master_header_footer(
             original_files["word/styles.xml"] = _bytes(styles)
 
         replacement_count = _replace_tokens(document, values)
-        printed = {key: values.get(key, "") for key in ("volume", "issue", "publication_year")}
+        printed = {key: values.get(key, "") for key in PRINTED_FIELDS}
         if not elkolind:
             replacement_count += fill_volume_line(document, printed)
         page_field_created = False
@@ -702,7 +719,7 @@ def graft_integrity(before: bytes, after: bytes, values: dict[str, str], *, elko
         expected_body = _xml(source.read("word/document.xml"))
         _replace_tokens(expected_body, values)
         if not elkolind:
-            fill_volume_line(expected_body, {key: values.get(key, "") for key in ("volume", "issue", "publication_year")})
+            fill_volume_line(expected_body, {key: values.get(key, "") for key in PRINTED_FIELDS})
         # Round-trip through the same serialize/reparse the real graft output already went
         # through (read back from a zip). lxml normalizes an in-memory empty string left on a
         # run that _splice_text_nodes blanked out (text == "") to no text node at all (text is

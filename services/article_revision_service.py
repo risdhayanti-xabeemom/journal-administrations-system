@@ -16,6 +16,8 @@ from services.article_formatting import (
     ArticleFormattingError, Finding, apply_safe_fixes, audit_article, compliance_report_xlsx,
     compliance_score, formatting_integrity,
 )
+from services import article_metadata
+from services.article_layout import format_layout, without_style_spacing
 from services.article_metadata import (
     elkolind_master_blockers, elkolind_master_warnings, graft_article_master_header_footer, graft_integrity,
     resolve_elkolind_metadata,
@@ -250,6 +252,8 @@ def audit_article_revision_job(session: Session, journal: Journal, user: User, j
     original = _read_original(job, store)
     _, template_bytes = authorized_article_template_bytes(session, journal, user, job.template_id, storage=store)
     config = article_template_config(job.template)
+    if journal.abbreviation.upper() != "ELKOLIND":
+        config = without_style_spacing(config, template_bytes)
     findings = _compliance_findings(original, template_bytes, config,
         elkolind=journal.abbreviation.upper() == "ELKOLIND")
     job.findings_json = json.dumps([asdict(item) for item in findings], ensure_ascii=False)
@@ -504,6 +508,8 @@ def generate_formatted_manuscript(session: Session, journal: Journal, user: User
     original = _read_original(job, store)
     _, template_bytes = authorized_article_template_bytes(session, journal, user, job.template_id, storage=store)
     config = article_template_config(job.template)
+    if journal.abbreviation.upper() != "ELKOLIND":
+        config = without_style_spacing(config, template_bytes)
     elkolind = journal.abbreviation.upper() == "ELKOLIND"
     current = _compliance_findings(original, template_bytes, config, elkolind=elkolind)
     saved = job_findings(job)
@@ -551,11 +557,14 @@ def generate_formatted_manuscript(session: Session, journal: Journal, user: User
     # ELKOLIND has its own fixed table rules; other journals follow the sample table in their template.
     if integrity["passed"] and not elkolind:
         formatted_body, integrity["tables"] = format_tables(formatted_body, template_bytes)
+        formatted_body, integrity["layout"] = format_layout(
+            formatted_body, template_bytes, title=job.article_title, rules=config.get("rules"))
     formatted = formatted_body
     if integrity["passed"] and config.get("rules", {}).get("header_footer_mode") == "MASTER":
         rules = config["rules"]
         raw_metadata = json.loads(job.metadata_json or "{}")
-        values = resolve_elkolind_metadata(raw_metadata, job.article_title) if elkolind else raw_metadata
+        values = resolve_elkolind_metadata(raw_metadata, job.article_title) if elkolind else {
+            **raw_metadata, "e_issn": article_metadata.journal_e_issn(journal.abbreviation, journal.e_issn)}
         formatted, master_details = graft_article_master_header_footer(
             formatted_body, template_bytes, values, elkolind=elkolind
         )
