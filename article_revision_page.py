@@ -617,6 +617,18 @@ def quick_template_revision_page(session: Session, journal: Journal, user: User)
     if job.integrity_json:
         integrity = json.loads(job.integrity_json)
         st.success("Integrity checks passed.") if integrity["passed"] else st.error("Integrity check failed; finalization is blocked.")
+        layout = integrity.get("layout") or {}
+        if layout.get("paragraphs"):
+            size = f" Judul {layout['title_size_pt']:g}pt." if layout.get("title_size_pt") else ""
+            st.caption(f"Spasi {layout['paragraphs']} paragraf mengikuti contoh teks di template.{size}")
+            if not size:
+                st.warning("Judul artikel tidak dikenali di naskah. Cek ukuran judulnya di Word.")
+        tables = integrity.get("tables") or {}
+        if tables.get("formatted"):
+            moved = f" {tables['captions_moved']} judul tabel dipindah ke atas tabel." if tables.get("captions_moved") else ""
+            st.caption(f"{tables['formatted']} tabel diformat seperti contoh tabel di template.{moved}")
+        elif tables.get("reason") == "CONTENT_CHECK_FAILED":
+            st.warning("Format tabel tidak diubah karena isinya tidak bisa dijamin tetap sama. Rapikan tabel di Word.")
         if integrity.get("master_header_footer", {}).get("applied") is False:
             st.warning("Template jurnal ini tidak punya header/footer, jadi header/footer naskah penulis dipertahankan. "
                        "Untuk memakai header/footer jurnal, unggah template yang memilikinya di Administration → Templates.")

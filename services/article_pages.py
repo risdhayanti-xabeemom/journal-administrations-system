@@ -237,6 +237,7 @@ def assign_article_pages(session: Session, journal: Journal, user: User, job_id:
     if journal.abbreviation.upper() != "ELKOLIND":
         numbered = print_page_range(numbered, {
             "volume": volume, "issue": issue, "publication_year": str(_metadata(job).get("publication_year") or ""),
+            "e_issn": article_metadata.journal_e_issn(journal.abbreviation, journal.e_issn),
             "page_start": str(start), "page_end": str(start + count - 1)})
     key, digest = store.put(job.id, "formatted_manuscript", numbered, ".docx")
     version = (session.scalar(select(func.max(ArticleRevisionArtifact.version))

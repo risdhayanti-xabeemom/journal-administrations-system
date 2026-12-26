@@ -98,6 +98,7 @@ AFFILIATION_RE = re.compile(
     r"\bpo\.? ?box\b|\b\d{5}\b", re.I)
 
 MAX_HEADING_WORDS = 40
+REFERENCE_HEADINGS = {"references", "bibliography", "daftar pustaka", "daftar rujukan"}
 
 # Top-level ELKOLIND section names, used to recognize a section heading whose "1."/"2." number
 # is rendered by Word's own multilevel-list numbering (w:numPr) rather than typed into the run
@@ -187,7 +188,7 @@ def analyze_manuscript(content: bytes) -> ManuscriptStructure:
                     numbered_level = min(ilvl + 1, 4)
         if not title and text.strip() and (style.lower() == "title" or not paragraphs):
             title = text.strip()
-        if kind == "SECTION_HEADING" or heading_text in {"references", "bibliography", "daftar pustaka"}:
+        if kind == "SECTION_HEADING" or heading_text in REFERENCE_HEADINGS:
             heading_level = 1
             matched = re.match(r"Heading(\d+)", style, re.I)
             if matched:
@@ -203,7 +204,7 @@ def analyze_manuscript(content: bytes) -> ManuscriptStructure:
             current_section = text
             current_section_id = "SECTION_" + "_".join(str(x) for x in heading_numbers[:heading_level])
             in_abstract = False
-            in_references = heading_text in {"references", "bibliography", "daftar pustaka"}
+            in_references = heading_text in REFERENCE_HEADINGS
         elif kind == "ABSTRACT_HEADING":
             in_abstract = True
             in_references = False
