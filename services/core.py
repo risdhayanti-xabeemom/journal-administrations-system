@@ -838,9 +838,11 @@ def issue_loa(
         verification_token=verification.token,
     )
     if generated.overflow and not allow_overflow:
-        raise BusinessRuleError(
+        error = BusinessRuleError(
             f"The generated LoA is {generated.page_count} pages. Review the preview and explicitly allow issuance."
         )
+        error.page_count = generated.page_count  # lets the page offer the multi-page approval
+        raise error
     loa.docx_path = str(generated.docx_path)
     loa.pdf_path = store_loa_pdf(generated.pdf_path)
     loa.document_hash = sha256_file(generated.pdf_path or generated.docx_path)
