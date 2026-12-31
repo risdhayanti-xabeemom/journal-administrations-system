@@ -2,6 +2,7 @@
 
 A stored file is identified by one string reference:
 - ``supabase:<kind>/<32 hex><suffix>`` for the private Supabase Storage bucket;
+- ``db:<uuid>`` for a small journal image kept in the application database (survives restarts);
 - anything else is a legacy absolute path on the local disk.
 """
 
@@ -19,9 +20,12 @@ from urllib.parse import quote, urlparse
 from config import settings
 
 SUPABASE_PREFIX = "supabase:"
-_KINDS = {"proofs", "loa", "signatures"}
+DB_PREFIX = "db:"
+_KINDS = {"proofs", "loa", "signatures", "images"}
+# Journal images are small and must never vanish with Streamlit Cloud's temporary disk.
+_DB_KINDS = {"signatures", "images"}
 _SUFFIXES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
-_KEY_RE = re.compile(r"(proofs|loa|signatures)/[0-9a-f]{32}\.(pdf|png|jpg|jpeg)")
+_KEY_RE = re.compile(r"(proofs|loa|signatures|images)/[0-9a-f]{32}\.(pdf|png|jpg|jpeg)")
 _MAX_BYTES = 25 * 1024 * 1024
 
 
@@ -97,12 +101,48 @@ def _supabase() -> SupabaseFileStorage:
     return SupabaseFileStorage(settings.supabase_url, settings.supabase_service_role_key, settings.supabase_bucket)
 
 
+def _db_session():
+    from services.database import session_scope  # lazy: avoids an import cycle and an engine at import time
+
+    return session_scope()
+
+
+def _put_blob(kind: str, content: bytes) -> str:
+    from models import StoredBlob
+
+    try:
+        with _db_session() as session:
+            blob = StoredBlob(kind=kind, content=content)
+            session.add(blob)
+            session.flush()
+            return DB_PREFIX + str(blob.id)
+    except Exception as exc:
+        raise StoredFileError(f"Database file storage is unavailable ({type(exc).__name__}).") from exc
+
+
+def _read_blob(ref: str) -> bytes | None:
+    from models import StoredBlob
+
+    try:
+        blob_id = uuid.UUID(ref[len(DB_PREFIX):])
+    except ValueError as exc:
+        raise StoredFileError("Invalid stored file reference.") from exc
+    try:
+        with _db_session() as session:
+            blob = session.get(StoredBlob, blob_id)
+            return bytes(blob.content) if blob else None
+    except Exception as exc:
+        raise StoredFileError(f"Database file storage is unavailable ({type(exc).__name__}).") from exc
+
+
 def put_file(kind: str, content: bytes, suffix: str) -> str:
     """Store bytes and return the reference to keep in the database."""
     if settings.file_storage_backend == "supabase":
         return SUPABASE_PREFIX + _supabase().put(kind, content, suffix)
     if kind not in _KINDS or suffix not in _SUFFIXES:
         raise StoredFileError("Invalid file type for private storage.")
+    if kind in _DB_KINDS:
+        return _put_blob(kind, content)
     path = Path(settings.upload_dir) / kind / f"{uuid.uuid4().hex}{suffix}"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
@@ -115,5 +155,7 @@ def read_file(ref: str | None) -> bytes | None:
         return None
     if ref.startswith(SUPABASE_PREFIX):
         return _supabase().read(ref[len(SUPABASE_PREFIX):])
+    if ref.startswith(DB_PREFIX):
+        return _read_blob(ref)
     path = Path(ref)
     return path.read_bytes() if path.is_file() else None

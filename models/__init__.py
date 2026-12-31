@@ -10,6 +10,7 @@ from .entities import (
     LoADocument,
     Payment,
     Receipt,
+    StoredBlob,
     Submission,
     SubmissionReviewer,
     SystemSetting,

@@ -45,6 +45,7 @@ from services.file_storage import StoredFileError, read_file
 from services.theme import theme_css
 from author_portal import render_author_portal
 from services.core import (
+    read_journal_image,
     AuthorizationError,
     BusinessRuleError,
     authenticate,
@@ -1513,7 +1514,12 @@ def journals_page(session, selected: Journal, user: User) -> None:
         st.subheader("Journal assets")
         logo_upload = st.file_uploader("Logo (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-logo")
         signature_upload = st.file_uploader("Editor signature (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-signature")
-        st.caption("Tanda tangan tersimpan" if selected.signature_path else "Belum ada tanda tangan")
+        if not selected.signature_path:
+            st.caption("Belum ada tanda tangan")
+        elif read_journal_image(selected.signature_path):
+            st.caption("Tanda tangan tersimpan")
+        else:
+            st.caption("Tanda tangan tidak ditemukan di penyimpanan. Unggah ulang.")
         stamp_upload = st.file_uploader("Stamp / seal (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-stamp")
         qris_upload = st.file_uploader("QRIS image (PNG/JPG)", type=["png", "jpg", "jpeg"], key="journal-qris")
         saved = st.form_submit_button("Save journal settings", type="primary")

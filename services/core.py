@@ -1003,6 +1003,11 @@ def validate_payment_upload(filename: str, content: bytes) -> str:
     return suffix
 
 
+def store_journal_image(filename: str, content: bytes) -> str:
+    """Store a journal logo, stamp or QRIS image (kept in the database unless Supabase is configured)."""
+    return put_file("images", content, validate_payment_upload(filename, content))
+
+
 def store_private_upload(filename: str, content: bytes) -> str:
     suffix = validate_payment_upload(filename, content)
     if settings.file_storage_backend == "supabase":
@@ -1060,7 +1065,7 @@ def save_journal_images(journal, uploads) -> None:
             validate_payment_upload(upload.name, content)
         prepared.append((upload.name, content, attribute))
     for name, content, attribute in prepared:
-        saver = store_signature_upload if attribute == "signature_path" else store_private_upload
+        saver = store_signature_upload if attribute == "signature_path" else store_journal_image
         setattr(journal, attribute, saver(name, content))
 
 
