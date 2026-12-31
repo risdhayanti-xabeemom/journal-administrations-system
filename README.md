@@ -288,7 +288,12 @@ SUPABASE_SERVICE_ROLE_KEY = "..."   # rahasia, jangan dipublikasikan
 SUPABASE_BUCKET = "jas-private"
 ```
 
-Tanpa `FILE_STORAGE_BACKEND`, file disimpan di disk lokal (hanya untuk pengembangan). Data lama yang masih berupa
+Tanda tangan chief editor, logo, stempel, dan gambar QRIS jurnal disimpan di database (tabel `stored_blobs`, dibuat
+otomatis saat aplikasi mulai; `migrations/004_stored_blobs.sql` opsional), sehingga tetap ada setelah restart walau
+`FILE_STORAGE_BACKEND` belum diatur. Syaratnya `DATABASE_URL` menunjuk ke PostgreSQL, bukan `jas.db` lokal.
+Gambar yang diunggah sebelum perubahan ini masih berupa path disk dan perlu diunggah ulang sekali di menu Journals.
+
+Tanpa `FILE_STORAGE_BACKEND`, bukti transfer dan PDF LoA disimpan di disk lokal (hanya untuk pengembangan). Data lama yang masih berupa
 path lokal tetap bisa dibaca.
 
 Author membuka tautan `/payment/<token>` dari invoice: mengunggah bukti transfer sendiri, lalu setelah admin
